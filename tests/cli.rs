@@ -43,14 +43,71 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 fn actor(args: &[&str]) -> Output {
+    // Isolated HOME: no agents detected unless a test sets up a fake one.
     Command::new(bin())
         .args(args)
+        .env("HOME", "/nonexistent-git-actor-test-home")
         .env_remove("GIT_ACTOR_AGENT")
         .env_remove("GIT_ACTOR_MODEL")
         .env_remove("GIT_ACTOR_SESSION")
         .env_remove("GIT_ACTOR_HUMAN")
+        .env_remove("ANTHROPIC_MODEL")
+        .env_remove("AIDER_MODEL")
         .output()
         .unwrap()
+}
+
+/// Run git-actor with a fake HOME and extra env vars.
+fn actor_home(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(bin());
+    cmd.args(args)
+        .env("HOME", home)
+        .env_remove("GIT_ACTOR_AGENT")
+        .env_remove("GIT_ACTOR_MODEL")
+        .env_remove("GIT_ACTOR_SESSION")
+        .env_remove("GIT_ACTOR_HUMAN")
+        .env_remove("ANTHROPIC_MODEL")
+        .env_remove("AIDER_MODEL");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
+}
+
+fn fake_home(name: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "git-actor-test-home-{name}-{}-{n}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A HOME with Claude Code, Cursor, Copilot and Aider all "installed".
+fn home_with_agents() -> PathBuf {
+    let home = fake_home("agents");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"model": "claude-sonnet-4-5"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    std::fs::create_dir_all(home.join(".config/Cursor/User")).unwrap();
+    std::fs::write(
+        home.join(".config/Cursor/User/settings.json"),
+        r#"{"cursor.chat.model": "gpt-5"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".vscode/extensions/github.copilot-1.0.0")).unwrap();
+    std::fs::write(home.join(".aider.conf.yml"), "model: gpt-5-mini\n").unwrap();
+    home
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
 }
 
 fn commit_file(repo: &Path, file: &str, content: &str, message: &str) -> String {
@@ -113,8 +170,8 @@ fn stamp_appends_trailers() {
     let out = stamped("Add parser", "mate", "claude-x");
     assert_eq!(
         out,
-        "Add parser\n\nAgent: mate\nModel: claude-x\nSession: sess-1\n\
-         Human-Reviewer: nikos\nActor-Version: 0.1.0\n"
+        "Add parser\n\nAgent: mate\nModel: claude-x\nModel-Source: self-reported\n\
+         Session: sess-1\nHuman-Reviewer: nikos\nActor-Version: 0.3.0\n"
     );
 }
 
@@ -133,13 +190,15 @@ fn stamp_is_idempotent() {
     let twice = String::from_utf8(out.stdout).unwrap();
     assert_eq!(twice.matches("Agent:").count(), 1);
     assert!(twice.contains("Agent: cursor"));
-    assert!(!twice.contains("Session:")); // omitted fields stay omitted
+    // Session from the first stamp is preserved (self-reported chain).
+    assert!(twice.contains("Session: sess-1"));
 }
 
 #[test]
 fn stamp_reads_env_and_stdin() {
     let mut child = Command::new(bin())
         .arg("stamp")
+        .env("HOME", "/nonexistent-git-actor-test-home")
         .env("GIT_ACTOR_AGENT", "mate")
         .env("GIT_ACTOR_MODEL", "claude-x")
         .stdin(std::process::Stdio::piped())
@@ -152,6 +211,7 @@ fn stamp_reads_env_and_stdin() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("Agent: mate"));
     assert!(text.contains("Model: claude-x"));
+    assert!(text.contains("Model-Source: env"));
 }
 
 #[test]
@@ -229,6 +289,7 @@ fn hook_stamps_agent_and_leaves_human() {
         .env("GIT_ACTOR_AGENT", "mate")
         .env("GIT_ACTOR_MODEL", "claude-x")
         .env("GIT_ACTOR_HUMAN", "nikos")
+        .env("HOME", "/nonexistent-git-actor-test-home")
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -264,4 +325,641 @@ fn hook_refuses_to_clobber_foreign() {
     assert!(std::fs::read_to_string(&hook).unwrap().contains("git.actor"));
     let backup = repo.join(".git/hooks/prepare-commit-msg.bak");
     assert!(std::fs::read_to_string(&backup).unwrap().contains("echo mine"));
+}
+
+// ---------------------------------------------------------------------------
+// v0.2: init / doctor / uninstall / backfill / detection chain
+// ---------------------------------------------------------------------------
+
+#[test]
+fn init_detects_agents_and_prints_first_report() {
+    let home = home_with_agents();
+    let repo = temp_repo("init");
+    commit_file(&repo, "a.txt", "a\n", "Human start");
+    commit_file(
+        &repo,
+        "b.txt",
+        "b\n",
+        "Add feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    );
+    commit_file(
+        &repo,
+        "c.txt",
+        "c\n",
+        "Add other\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>",
+    );
+
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = stdout(&out);
+    assert!(text.contains("claude-code (model: claude-sonnet-4-5)"), "{text}");
+    assert!(text.contains("cursor (model: gpt-5)"), "{text}");
+    assert!(text.contains("copilot"), "{text}");
+    assert!(text.contains("aider (model: gpt-5-mini)"), "{text}");
+    assert!(text.contains("hook installed"), "{text}");
+    // Backfill wow moment: 2 of 3 commits already agent-written.
+    assert!(text.contains("66.7% agent-written"), "{text}");
+    assert!(text.contains("inferred from Co-Authored-By"), "{text}");
+
+    assert!(repo.join(".git/hooks/prepare-commit-msg").exists());
+    let claude_md = std::fs::read_to_string(repo.join("CLAUDE.md")).unwrap();
+    assert!(claude_md.contains("git-actor:start"), "{claude_md}");
+    let cursor_rule =
+        std::fs::read_to_string(repo.join(".cursor/rules/git-actor.mdc")).unwrap();
+    assert!(cursor_rule.contains("alwaysApply: true"), "{cursor_rule}");
+    assert!(cursor_rule.contains("git-actor:start"), "{cursor_rule}");
+
+    // Idempotent: re-running init doesn't duplicate sections.
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success());
+    let claude_md = std::fs::read_to_string(repo.join("CLAUDE.md")).unwrap();
+    assert_eq!(claude_md.matches("git-actor:start").count(), 1);
+}
+
+#[test]
+fn init_no_agents_still_works() {
+    let home = fake_home("empty");
+    let repo = temp_repo("init-none");
+    commit_file(&repo, "a.txt", "a\n", "Human only");
+
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = stdout(&out);
+    assert!(text.contains("none found yet"), "{text}");
+    assert!(text.contains("0.0% agent-written"), "{text}");
+    assert!(repo.join(".git/hooks/prepare-commit-msg").exists());
+    // No agents detected -> no instruction files polluting the repo.
+    assert!(!repo.join("CLAUDE.md").exists());
+    assert!(!repo.join(".cursor").exists());
+}
+
+#[test]
+fn init_preserves_user_content_and_uninstall_is_clean() {
+    let home = fake_home("empty2");
+    let repo = temp_repo("preserve");
+    commit_file(&repo, "a.txt", "a\n", "init");
+    std::fs::write(repo.join("CLAUDE.md"), "# My project\n\nKeep me exactly.\n").unwrap();
+
+    let out = actor_home(
+        &home,
+        &["init", "--repo", repo.to_str().unwrap(), "--rules-all"],
+        &[],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let claude_md = std::fs::read_to_string(repo.join("CLAUDE.md")).unwrap();
+    assert!(claude_md.contains("Keep me exactly."), "{claude_md}");
+    assert!(claude_md.contains("git-actor:start"), "{claude_md}");
+    assert!(repo.join(".cursor/rules/git-actor.mdc").exists());
+
+    let out = actor_home(&home, &["uninstall", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!repo.join(".git/hooks/prepare-commit-msg").exists());
+    // User content restored, our section gone.
+    assert_eq!(
+        std::fs::read_to_string(repo.join("CLAUDE.md")).unwrap(),
+        "# My project\n\nKeep me exactly.\n"
+    );
+    // File we created wholesale is removed wholesale, dirs tidied.
+    assert!(!repo.join(".cursor").exists());
+
+    // Uninstall is idempotent.
+    let out = actor_home(&home, &["uninstall", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success());
+    assert!(stdout(&out).contains("Nothing to remove"));
+}
+
+#[test]
+fn init_not_a_repo_is_friendly() {
+    let dir = fake_home("notrepo");
+    let out = actor(&["init", "--repo", dir.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not a git repository"), "{err}");
+    assert!(err.contains("git init"), "{err}");
+}
+
+#[test]
+fn backfill_from_coauthored_by() {
+    let repo = temp_repo("backfill");
+    commit_file(&repo, "a.txt", "a\n", "Human start");
+    commit_file(
+        &repo,
+        "b.txt",
+        "b\n",
+        "Claude work\n\nCo-Authored-By: Claude Sonnet 4.5 <noreply@anthropic.com>",
+    );
+    commit_file(
+        &repo,
+        "c.txt",
+        "c\n",
+        "Pair work\n\nCo-Authored-By: Jane Human <jane@example.com>",
+    );
+    commit_file(
+        &repo,
+        "d.txt",
+        "d\n",
+        "Cursor work\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>",
+    );
+
+    let out = actor(&["report", "--repo", repo.to_str().unwrap()]);
+    let text = stdout(&out);
+    assert!(text.contains("50.0% agent-written"), "{text}");
+    assert!(text.contains("claude-code: 1"), "{text}");
+    assert!(text.contains("cursor: 1"), "{text}");
+    assert!(text.contains("claude-sonnet-4.5: 1"), "{text}");
+    assert!(text.contains("2 inferred from Co-Authored-By"), "{text}");
+
+    let out = actor(&["export", "--repo", repo.to_str().unwrap()]);
+    let rows: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let by_subject = |s: &str| rows.iter().find(|r| r["subject"] == s).unwrap();
+    let claude = by_subject("Claude work");
+    assert_eq!(claude["agent"], "claude-code");
+    assert_eq!(claude["model"], "claude-sonnet-4.5");
+    assert_eq!(claude["model_source"], "detected");
+    assert_eq!(claude["inferred"], true);
+    assert_eq!(claude["label"], "positive");
+    // Human co-author is not an agent.
+    assert_eq!(by_subject("Pair work")["label"], "human");
+    assert_eq!(by_subject("Pair work")["inferred"], false);
+    assert_eq!(by_subject("Cursor work")["agent"], "cursor");
+}
+
+#[test]
+fn detection_chain_priority() {
+    let home = home_with_agents(); // claude config model: claude-sonnet-4-5
+    let empty = fake_home("chain-empty");
+
+    // 1. Co-Authored-By (detected) beats config and env.
+    let out = actor_home(
+        &home,
+        &[
+            "stamp",
+            "--message",
+            "Work\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>",
+        ],
+        &[("GIT_ACTOR_MODEL", "env-model")],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("Agent: claude-code"), "{text}");
+    assert!(text.contains("Model: claude-opus-4.5"), "{text}");
+    assert!(text.contains("Model-Source: detected"), "{text}");
+    // The original trailer is preserved.
+    assert!(text.contains("Co-Authored-By: Claude Opus 4.5"), "{text}");
+
+    // 2. Agent config beats env.
+    let out = actor_home(
+        &home,
+        &["stamp", "--agent", "claude-code", "--message", "Work"],
+        &[("GIT_ACTOR_MODEL", "env-model")],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("Model: claude-sonnet-4-5"), "{text}");
+    assert!(text.contains("Model-Source: config"), "{text}");
+
+    // 3. Env beats self-reported trailers already in the message.
+    let out = actor_home(
+        &empty,
+        &[
+            "stamp",
+            "--message",
+            "Work\n\nAgent: mate\nModel: trailer-model",
+        ],
+        &[("GIT_ACTOR_MODEL", "env-model")],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("Model: env-model"), "{text}");
+    assert!(text.contains("Model-Source: env"), "{text}");
+
+    // 4. Self-reported trailers are preserved when nothing better exists.
+    let out = actor_home(
+        &empty,
+        &[
+            "stamp",
+            "--message",
+            "Work\n\nAgent: mate\nModel: trailer-model",
+        ],
+        &[],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("Agent: mate"), "{text}");
+    assert!(text.contains("Model: trailer-model"), "{text}");
+    assert!(text.contains("Model-Source: self-reported"), "{text}");
+
+    // Copilot co-author trailer is recognised too.
+    let out = actor_home(
+        &empty,
+        &[
+            "stamp",
+            "--message",
+            concat!(
+                "Work\n\nCo-Authored-By: Copilot <223556219+Copilot@users.noreply.",
+                "github.com>"
+            ),
+        ],
+        &[],
+    );
+    assert!(stdout(&out).contains("Agent: copilot"), "{}", stdout(&out));
+
+    // Explicit flag is the caller telling us directly.
+    let out = actor_home(
+        &home,
+        &["stamp", "--agent", "mate", "--model", "flag-model", "--message", "Work"],
+        &[],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("Model: flag-model"), "{text}");
+    assert!(text.contains("Model-Source: self-reported"), "{text}");
+}
+
+#[test]
+fn hook_stamps_coauthored_without_env() {
+    let home = home_with_agents();
+    let repo = temp_repo("hook-coauthor");
+    commit_file(&repo, "a.txt", "a\n", "init");
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap(), "--no-rules"], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let hook = repo.join(".git/hooks/prepare-commit-msg");
+    let msg = repo.join("msg.txt");
+    std::fs::write(
+        &msg,
+        "Agent work\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+    )
+    .unwrap();
+    let out = Command::new(&hook)
+        .arg(&msg)
+        .env("HOME", &home)
+        .env_remove("GIT_ACTOR_AGENT")
+        .env_remove("GIT_ACTOR_MODEL")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(&msg).unwrap();
+    assert!(text.contains("Agent: claude-code"), "{text}");
+    // Model filled from Claude Code's own config, labelled as such.
+    assert!(text.contains("Model: claude-sonnet-4-5"), "{text}");
+    assert!(text.contains("Model-Source: config"), "{text}");
+}
+
+#[test]
+fn doctor_reports_problems_then_health() {
+    let home = home_with_agents();
+    let repo = temp_repo("doctor");
+    commit_file(&repo, "a.txt", "a\n", "init");
+
+    // Before init: hook missing is a problem, with a fix.
+    let out = actor_home(&home, &["doctor", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(!out.status.success());
+    let text = stdout(&out);
+    assert!(text.contains("hook not installed"), "{text}");
+    assert!(text.contains("fix: run `git-actor init`"), "{text}");
+
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success());
+
+    let out = actor_home(&home, &["doctor", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("hook installed"), "{text}");
+    assert!(text.contains("claude-code"), "{text}");
+    assert!(text.contains("doctor:"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// v0.3: MCP server, config merge, pending stamp, session join
+// ---------------------------------------------------------------------------
+
+/// Drive `git-actor mcp` over stdio exactly as an MCP client would:
+/// newline-delimited JSON-RPC in, one response line per request out.
+fn mcp_exchange(repo: &Path, home: &Path, requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    use std::io::Write;
+    let mut child = Command::new(bin())
+        .args(["mcp", "--repo", repo.to_str().unwrap()])
+        .env("HOME", home)
+        .env_remove("GIT_ACTOR_AGENT")
+        .env_remove("GIT_ACTOR_MODEL")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for request in requests {
+            writeln!(stdin, "{request}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "mcp server failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn rpc(id: u64, method: &str, params: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+fn tool_call(id: u64, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    rpc(id, "tools/call", serde_json::json!({"name": name, "arguments": arguments}))
+}
+
+#[test]
+fn mcp_protocol_stamp_session_and_hook() {
+    let home = fake_home("mcp");
+    let repo = temp_repo("mcp");
+    commit_file(&repo, "a.txt", "a\n", "init");
+
+    let responses = mcp_exchange(
+        &repo,
+        &home,
+        &[
+            rpc(1, "initialize", serde_json::json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "cursor", "version": "1.0"}
+            })),
+            // Notification: must not produce a response.
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            rpc(2, "tools/list", serde_json::json!({})),
+            tool_call(3, "stamp_commit", serde_json::json!({
+                "agent": "cursor",
+                "model": "gpt-5",
+                "session": "sess-mcp",
+                "human_reviewer": "nikos",
+                "message": "Add thing"
+            })),
+            tool_call(4, "record_session", serde_json::json!({
+                "agent": "cursor",
+                "model": "gpt-5",
+                "session": "sess-mcp",
+                "prompt_summary": "Add the thing Nikos asked for",
+                "files_touched": ["thing.rs"]
+            })),
+            tool_call(5, "report", serde_json::json!({})),
+            tool_call(6, "who_am_i", serde_json::json!({})),
+            rpc(7, "ping", serde_json::json!({})),
+            tool_call(8, "nope", serde_json::json!({})),
+            rpc(9, "resources/list", serde_json::json!({})),
+        ],
+    );
+    // 9 requests with ids, 1 notification -> exactly 9 responses.
+    assert_eq!(responses.len(), 9, "{responses:?}");
+    let by_id = |id: u64| responses.iter().find(|r| r["id"] == id).unwrap();
+
+    let init = by_id(1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "git-actor");
+    assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+
+    let tools = by_id(2)["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["stamp_commit", "record_session", "report", "who_am_i"]);
+
+    let stamp = by_id(3);
+    assert_eq!(stamp["result"]["isError"], false);
+    let structured = &stamp["result"]["structuredContent"];
+    assert_eq!(structured["model_source"], "mcp");
+    let stamped = structured["stamped_message"].as_str().unwrap();
+    assert!(stamped.contains("Agent: cursor"), "{stamped}");
+    assert!(stamped.contains("Model: gpt-5"), "{stamped}");
+    assert!(stamped.contains("Model-Source: mcp"), "{stamped}");
+    assert!(stamped.contains("Session: sess-mcp"), "{stamped}");
+
+    // Pending stamp recorded for the hook.
+    let pending_path = repo.join(".git/actor/pending.json");
+    let pending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&pending_path).unwrap()).unwrap();
+    assert_eq!(pending["agent"], "cursor");
+    assert_eq!(pending["model"], "gpt-5");
+    assert_eq!(pending["model_source"], "mcp");
+
+    // Session summary appended, summary-only.
+    let sessions = std::fs::read_to_string(repo.join(".git/actor/sessions.jsonl")).unwrap();
+    let session: serde_json::Value = serde_json::from_str(sessions.trim()).unwrap();
+    assert_eq!(session["session"], "sess-mcp");
+    assert_eq!(session["prompt_summary"], "Add the thing Nikos asked for");
+    assert_eq!(session["files_touched"][0], "thing.rs");
+
+    assert_eq!(by_id(5)["result"]["structuredContent"]["total_commits"], 1);
+    assert!(by_id(6)["result"]["structuredContent"]["detected_agents"].is_array());
+    assert_eq!(by_id(7)["result"], serde_json::json!({}));
+    // Unknown tool: tool-level error, not a protocol crash.
+    assert_eq!(by_id(8)["result"]["isError"], true);
+    // Unknown method: JSON-RPC error.
+    assert_eq!(by_id(9)["error"]["code"], -32601);
+
+    // The hook applies the pending stamp to the next commit, then clears it.
+    // (Installed here, after the MCP exchange: the sandbox git wrapper
+    // quarantines hook dirs when git itself runs.)
+    let out = actor(&["install-hook", "--repo", repo.to_str().unwrap()]);
+    assert!(out.status.success());
+    let hook = repo.join(".git/hooks/prepare-commit-msg");
+    let msg = repo.join("msg.txt");
+    std::fs::write(&msg, "Add thing\n").unwrap();
+    let out = Command::new(&hook)
+        .arg(&msg)
+        .env("HOME", &home)
+        .env_remove("GIT_ACTOR_AGENT")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(&msg).unwrap();
+    assert!(text.contains("Agent: cursor"), "{text}");
+    assert!(text.contains("Model-Source: mcp"), "{text}");
+    assert!(text.contains("Human-Reviewer: nikos"), "{text}");
+    assert!(!pending_path.exists(), "pending stamp must be cleared after use");
+
+    // Next commit is human again: no env, no pending, untouched.
+    std::fs::write(&msg, "Human work\n").unwrap();
+    let out = Command::new(&hook)
+        .arg(&msg)
+        .env("HOME", &home)
+        .env_remove("GIT_ACTOR_AGENT")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(std::fs::read_to_string(&msg).unwrap(), "Human work\n");
+}
+
+#[test]
+fn mcp_stamp_validates_identity() {
+    let home = fake_home("mcp-validate");
+    let repo = temp_repo("mcp-validate");
+    commit_file(&repo, "a.txt", "a\n", "init");
+    let responses = mcp_exchange(
+        &repo,
+        &home,
+        &[
+            // Missing model.
+            tool_call(1, "stamp_commit", serde_json::json!({"agent": "cursor"})),
+            // Trailer injection attempt via newline.
+            tool_call(2, "stamp_commit", serde_json::json!({
+                "agent": "cursor", "model": "gpt-5\nAgent: someone-else"
+            })),
+        ],
+    );
+    assert_eq!(responses[0]["result"]["isError"], true);
+    assert_eq!(responses[1]["result"]["isError"], true);
+    assert!(!repo.join(".git/actor/pending.json").exists());
+}
+
+#[test]
+fn init_merges_mcp_configs_and_uninstall_removes_only_ours() {
+    let home = home_with_agents();
+    let repo = temp_repo("mcp-config");
+    commit_file(&repo, "a.txt", "a\n", "init");
+
+    // Existing Cursor config with another server + extra key: merge, keep both.
+    std::fs::create_dir_all(repo.join(".cursor")).unwrap();
+    std::fs::write(
+        repo.join(".cursor/mcp.json"),
+        r#"{"mcpServers": {"other": {"command": "other-server", "args": []}}, "custom": true}"#,
+    )
+    .unwrap();
+    // VS Code config with a JSONC comment: must be left untouched, not clobbered.
+    std::fs::create_dir_all(repo.join(".vscode")).unwrap();
+    let vscode_original = "{\n  // my servers\n  \"servers\": {}\n}\n";
+    std::fs::write(repo.join(".vscode/mcp.json"), vscode_original).unwrap();
+
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = stdout(&out);
+    assert!(text.contains("MCP server merged into .cursor/mcp.json"), "{text}");
+    assert!(text.contains("MCP server configured for Claude Code"), "{text}");
+    assert!(text.contains("left untouched"), "{text}");
+
+    let cursor: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(cursor["mcpServers"]["other"]["command"], "other-server");
+    assert_eq!(cursor["custom"], true);
+    let ours = &cursor["mcpServers"]["git-actor"];
+    assert_eq!(ours["args"][0], "mcp");
+    assert!(
+        Path::new(ours["command"].as_str().unwrap()).exists(),
+        "init writes this binary's absolute path: {ours}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".vscode/mcp.json")).unwrap(),
+        vscode_original
+    );
+    let claude: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(claude["mcpServers"]["git-actor"]["args"][0], "mcp");
+
+    // Idempotent re-run.
+    let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success());
+    assert!(stdout(&out).contains("already up to date: .cursor/mcp.json"));
+
+    // Doctor sees the configs (VS Code JSONC is a warning, not a failure).
+    let out = actor_home(&home, &["doctor", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(stdout(&out).contains("MCP server configured for Cursor"), "{}", stdout(&out));
+
+    // Uninstall removes only our entries.
+    let out = actor_home(&home, &["uninstall", "--repo", repo.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let cursor: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(cursor["mcpServers"]["other"]["command"], "other-server");
+    assert!(cursor["mcpServers"].get("git-actor").is_none());
+    assert_eq!(cursor["custom"], true);
+    // File init created wholesale is removed wholesale.
+    assert!(!repo.join(".mcp.json").exists());
+    // JSONC file never touched.
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".vscode/mcp.json")).unwrap(),
+        vscode_original
+    );
+}
+
+#[test]
+fn init_mcp_flags() {
+    let home = fake_home("mcp-flags");
+    let repo = temp_repo("mcp-flags");
+    commit_file(&repo, "a.txt", "a\n", "init");
+
+    // No agents detected + --no-mcp: no configs at all.
+    let out = actor_home(
+        &home,
+        &["init", "--repo", repo.to_str().unwrap(), "--no-mcp"],
+        &[],
+    );
+    assert!(out.status.success());
+    assert!(!repo.join(".cursor/mcp.json").exists());
+    assert!(!repo.join(".vscode/mcp.json").exists());
+    assert!(!repo.join(".mcp.json").exists());
+
+    // --mcp-all writes all three, VS Code in its "servers" shape.
+    let out = actor_home(
+        &home,
+        &["init", "--repo", repo.to_str().unwrap(), "--mcp-all"],
+        &[],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(repo.join(".cursor/mcp.json").exists());
+    assert!(repo.join(".mcp.json").exists());
+    let vscode: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".vscode/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(vscode["servers"]["git-actor"]["type"], "stdio");
+    assert_eq!(vscode["servers"]["git-actor"]["args"][0], "mcp");
+}
+
+#[test]
+fn export_joins_recorded_session() {
+    let home = fake_home("export-join");
+    let repo = temp_repo("export-join");
+    commit_file(&repo, "a.txt", "a\n", "Human start");
+    // stamped() uses session sess-1.
+    commit_file(
+        &repo,
+        "parser.rs",
+        "fn parse() {}\n",
+        &stamped("Add parser", "mate", "claude-x"),
+    );
+
+    let responses = mcp_exchange(
+        &repo,
+        &home,
+        &[tool_call(1, "record_session", serde_json::json!({
+            "agent": "mate",
+            "model": "claude-x",
+            "session": "sess-1",
+            "prompt_summary": "Write a parser for the config format",
+            "files_touched": ["parser.rs"]
+        }))],
+    );
+    assert_eq!(responses[0]["result"]["isError"], false);
+
+    let out = actor(&["export", "--repo", repo.to_str().unwrap()]);
+    assert!(out.status.success());
+    let rows: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let by_subject = |s: &str| rows.iter().find(|r| r["subject"] == s).unwrap();
+    let agent_row = by_subject("Add parser");
+    assert_eq!(agent_row["prompt_summary"], "Write a parser for the config format");
+    assert_eq!(agent_row["session_files_touched"][0], "parser.rs");
+    assert_eq!(agent_row["label"], "positive");
+    // No session recorded for the human commit: explicit nulls.
+    assert!(by_subject("Human start")["prompt_summary"].is_null());
+    assert!(by_subject("Human start")["session_files_touched"].is_null());
 }
