@@ -15,7 +15,10 @@ cargo build --release        # from the repo root, once
 ```
 
 No hooks needed for the demo: agent commits carry their identity as
-trailers right in the commit message —
+trailers right in the commit message. (In a real repo you wouldn't stamp
+by hand — `git-actor init` detects your agents, installs the hook and
+instruction files, backfills existing `Co-Authored-By:` history, and
+prints the first report in one command.)
 
 ```
 Add signed session tokens
@@ -24,7 +27,7 @@ Agent: mate
 Model: claude-x
 Session: sess-auth-1
 Human-Reviewer: nikos
-Actor-Version: 0.1.0
+Actor-Version: 0.3.0
 ```
 
 Human commits have no trailers. That one difference is the whole trick:
