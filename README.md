@@ -115,10 +115,12 @@ merging with your existing servers:
 
 ```jsonc
 // .cursor/mcp.json  (Cursor)        // .mcp.json  (Claude Code)
-{ "mcpServers": { "git-actor": { "command": "git-actor", "args": ["mcp"] } } }
+{ "mcpServers": { "git-actor": { "command": "git-actor",
+    "args": ["mcp", "--repo", "${workspaceFolder}"] } } }
 
 // .vscode/mcp.json  (VS Code / Copilot — note "servers", not "mcpServers")
-{ "servers": { "git-actor": { "type": "stdio", "command": "git-actor", "args": ["mcp"] } } }
+{ "servers": { "git-actor": { "type": "stdio", "command": "git-actor",
+    "args": ["mcp", "--repo", "${workspaceFolder}"] } } }
 ```
 
 (`init` writes this binary's absolute path as the command so it works
