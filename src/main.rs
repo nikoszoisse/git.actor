@@ -1412,6 +1412,11 @@ struct McpTarget {
     root_key: &'static str,
     /// VS Code entries carry an explicit transport type.
     typed_stdio: bool,
+    /// Workspace variable the client expands in `args`, passed as
+    /// `--repo` so the server finds the repo regardless of the working
+    /// directory the client spawns it from (not guaranteed to be the
+    /// workspace root).
+    repo_arg: &'static str,
 }
 
 const MCP_TARGETS: [McpTarget; 3] = [
@@ -1421,6 +1426,7 @@ const MCP_TARGETS: [McpTarget; 3] = [
         rel_path: ".cursor/mcp.json",
         root_key: "mcpServers",
         typed_stdio: false,
+        repo_arg: "${workspaceFolder}",
     },
     McpTarget {
         label: "VS Code / Copilot",
@@ -1428,6 +1434,7 @@ const MCP_TARGETS: [McpTarget; 3] = [
         rel_path: ".vscode/mcp.json",
         root_key: "servers",
         typed_stdio: true,
+        repo_arg: "${workspaceFolder}",
     },
     McpTarget {
         label: "Claude Code",
@@ -1435,6 +1442,7 @@ const MCP_TARGETS: [McpTarget; 3] = [
         rel_path: ".mcp.json",
         root_key: "mcpServers",
         typed_stdio: false,
+        repo_arg: "${CLAUDE_PROJECT_DIR:-.}",
     },
 ];
 
@@ -1450,7 +1458,10 @@ fn mcp_server_entry(target: &McpTarget) -> serde_json::Value {
         entry.insert("type".to_string(), serde_json::json!("stdio"));
     }
     entry.insert("command".to_string(), serde_json::json!(exe));
-    entry.insert("args".to_string(), serde_json::json!(["mcp"]));
+    entry.insert(
+        "args".to_string(),
+        serde_json::json!(["mcp", "--repo", target.repo_arg]),
+    );
     serde_json::Value::Object(entry)
 }
 
