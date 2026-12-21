@@ -1,6 +1,6 @@
 [package]
 name = "git-actor"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Identity and attribution for AI-generated commits. AI agents commit code. Who's the actor?"
 license = "MIT"

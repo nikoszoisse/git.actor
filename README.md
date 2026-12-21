@@ -11,15 +11,133 @@ git.actor fixes that with the oldest trick in git: **trailers**.
 ```
 Add parser
 
-Agent: mate
-Model: claude-x
+Agent: claude-code
+Model: claude-sonnet-4-5
+Model-Source: config
 Session: sess-1
 Human-Reviewer: nikos
-Actor-Version: 0.1.0
+Actor-Version: 0.3.0
 ```
 
 That's it. No server, no account, no database. The identity travels with the
 commit, survives clones and forks, and any tool can read it.
+
+## Plug and play: one command
+
+```sh
+cargo install --git https://github.com/nikoszoisse/git.actor
+cd your-repo
+git-actor init
+```
+
+That's the whole setup. `init`:
+
+1. **Detects your agents** — Claude Code, Cursor, Copilot, Aider — and reads
+   the model each one is configured with.
+2. **Installs the hook** (`prepare-commit-msg`) that stamps agent commits
+   automatically. Human commits pass through untouched.
+3. **Drops instruction files** for the agents it found — a marked section in
+   `CLAUDE.md`, `.cursor/rules/git-actor.mdc` — so agents stamp themselves
+   accurately. Your existing content is never overwritten; sections are
+   marked and idempotent.
+4. **Configures the MCP server** for the clients it found — Cursor
+   (`.cursor/mcp.json`), VS Code/Copilot (`.vscode/mcp.json`), Claude Code
+   (`.mcp.json`) — merging with your existing servers, never clobbering
+   them. `--no-mcp` skips this, `--mcp-all` writes all three.
+5. **Backfills your history** — commits already carrying `Co-Authored-By:`
+   agent trailers (Claude Code, Cursor, Copilot, …) count immediately.
+6. **Prints your first report** — how much of this repo agents already wrote.
+
+```console
+$ git-actor init
+git.actor init — AI agents commit code. Who's the actor?
+
+Agents detected on this machine:
+  ✓ claude-code (model: claude-sonnet-4-5) — ~/.claude/settings.json
+  ✓ cursor (model: gpt-5) — ~/.cursor/
+  ✓ copilot — ~/.vscode/extensions/
+
+✓ hook installed: ~/your-repo/.git/hooks/prepare-commit-msg
+✓ section added to CLAUDE.md
+✓ created .cursor/rules/git-actor.mdc
+
+git.actor report — AI agents commit code. Who's the actor?
+==========================================================
+Commits: 128  (47 agent, 81 human, 36.7% agent-written)
+  (47 inferred from Co-Authored-By trailers in existing history)
+…
+```
+
+Safe to re-run. `git-actor doctor` checks the setup and prints fixes;
+`git-actor uninstall` removes the hook and marked sections cleanly
+(restoring any hook it backed up). With the binary on your `PATH`,
+`git actor init` works too — git finds `git-actor` for you.
+
+No agents detected? It still works: set `GIT_ACTOR_AGENT` /
+`GIT_ACTOR_MODEL` / `GIT_ACTOR_SESSION` / `GIT_ACTOR_HUMAN` in your agent's
+environment, or let `Co-Authored-By:` trailers speak for themselves.
+
+### How the model is identified (and how much to trust it)
+
+IDEs don't tell git which model wrote a commit, so git-actor resolves it
+through a detection chain, best signal first, and records the winning
+signal in a `Model-Source:` trailer:
+
+| Source | Signal | Trust |
+|---|---|---|
+| `detected` | `Co-Authored-By:` trailer the tool itself wrote | highest |
+| `config` | model read from the agent's own config on this machine | high |
+| `env` | `GIT_ACTOR_MODEL` in the environment | medium |
+| `mcp` | agent introduced itself via the MCP server (below) | structured self-report |
+| `self-reported` | explicit `--model` flag, or a trailer the agent wrote | honour-system |
+
+Exports carry `model_source` per row, so when dataset quality matters you
+filter to `detected`/`config` rows and ignore the rest. Detection sources:
+
+| Agent | Detected via | Model from |
+|---|---|---|
+| Claude Code | `~/.claude/`, `~/.claude.json` | `~/.claude/settings.json`, `ANTHROPIC_MODEL` |
+| Cursor | `~/.cursor/`, repo `.cursor/` | Cursor `settings.json` (heuristic key search) |
+| Copilot | VS Code extension dir, settings keys | VS Code `settings.json` (heuristic) |
+| Aider | `~/.aider.conf.yml`, repo `.aider.conf.yml` | `model:` line, `AIDER_MODEL` |
+| anything | `GIT_ACTOR_AGENT` env | `GIT_ACTOR_MODEL` env |
+
+IDE config schemas aren't a public API, so config reading is best-effort
+and labelled `config`, never dressed up as `detected`.
+
+## MCP: agents introduce themselves
+
+Cursor and Copilot don't tell git which model wrote a commit — but both
+speak [MCP](https://modelcontextprotocol.io), so the agent can simply
+introduce itself. `git-actor mcp` is a Model Context Protocol server over
+stdio; `git-actor init` writes the config for the clients it detects,
+merging with your existing servers:
+
+```jsonc
+// .cursor/mcp.json  (Cursor)        // .mcp.json  (Claude Code)
+{ "mcpServers": { "git-actor": { "command": "git-actor", "args": ["mcp"] } } }
+
+// .vscode/mcp.json  (VS Code / Copilot — note "servers", not "mcpServers")
+{ "servers": { "git-actor": { "type": "stdio", "command": "git-actor", "args": ["mcp"] } } }
+```
+
+(`init` writes this binary's absolute path as the command so it works
+immediately; swap it for plain `git-actor` before committing the config
+for a team. A config file with comments (JSONC) is left untouched with a
+warning rather than clobbered.)
+
+Tools the agent gets:
+
+| Tool | What it does |
+|---|---|
+| `stamp_commit` | Agent reports its actual agent/model/session before committing. Recorded as a pending stamp (`.git/actor/pending.json`); the hook applies it to the next commit — `Model-Source: mcp` — and clears it. |
+| `record_session` | Agent records a short session summary + files touched (`.git/actor/sessions.jsonl`, local only). Joined into `export` by session id. Summary only — never raw prompts or transcripts. |
+| `report` | The attribution report, so agents can see their own track record. |
+| `who_am_i` | Agents detected on this machine + repo summary. |
+
+Honest label: MCP identity is still **self-reported** — structured and
+deliberate, but not verified. That's exactly why it says
+`Model-Source: mcp` instead of pretending to be `detected`.
 
 ## Why: your repo is already a training set
 
@@ -38,41 +156,6 @@ feed back into model selection, prompt tuning, fine-tuning, or plain old
 
 **Every repo is a labelled dataset of what agents got right and wrong —
 git.actor makes the labels explicit.**
-
-## Install in 30 seconds
-
-git.actor is a single Rust binary — no runtime, nothing to configure.
-
-```sh
-cargo install --git https://github.com/nikoszoisse/git.actor
-# or build from source:
-git clone https://github.com/nikoszoisse/git.actor
-cd git.actor && cargo build --release
-# binary: target/release/git-actor — put it on your PATH
-```
-
-Then install the hook in your repo and tell your agent who it is:
-
-```sh
-git-actor install-hook --repo /path/to/your/repo
-
-export GIT_ACTOR_AGENT=mate          # or claude-code, cursor, copilot, …
-export GIT_ACTOR_MODEL=claude-x
-export GIT_ACTOR_SESSION=sess-1      # optional
-export GIT_ACTOR_HUMAN=nikos         # the human who reviewed it
-```
-
-Every commit the agent makes is now stamped automatically. Human commits
-(no env vars) pass through untouched. With the binary on your `PATH`,
-`git actor report` works too — git finds `git-actor` for you.
-
-Prefer stamping manually?
-
-```sh
-echo "Add parser" | git-actor stamp --agent mate --model claude-x --human nikos
-```
-
-Stamping is idempotent — re-stamping never duplicates trailers.
 
 ## Report: who wrote this repo?
 
@@ -115,37 +198,61 @@ One JSON row per commit:
 
 ```json
 {"sha": "35956f7…", "author": "Nikos", "date": "2026-12-21T12:44:39+00:00",
- "subject": "Add parser", "agent": "mate", "model": "claude-x",
- "session": "sess-1", "reviewer": "nikos", "is_agent_commit": true,
- "files_changed": ["parser.rs"], "insertions": 1, "deletions": 0,
- "survived": true, "reverted_by": null, "is_revert": false,
- "fixup_commits": [], "label": "positive"}
+ "subject": "Add parser", "agent": "claude-code", "model": "claude-sonnet-4-5",
+ "model_source": "config", "session": "sess-1",
+ "prompt_summary": "Write a parser for the config format",
+ "session_files_touched": ["parser.rs"], "reviewer": "nikos",
+ "is_agent_commit": true, "inferred": false, "files_changed": ["parser.rs"],
+ "insertions": 1, "deletions": 0, "survived": true, "reverted_by": null,
+ "is_revert": false, "fixup_commits": [], "label": "positive"}
 ```
 
 Labels: `positive` (survived clean), `needs_fix` (a later `fix:` commit
 touched the same files), `negative` (reverted), `human` (unstamped).
-Join this against your prompts/sessions and you have per-model quality data
-from your own codebase — not a public benchmark, *your* benchmark.
+`inferred: true` marks rows backfilled from `Co-Authored-By:` trailers.
+When an agent recorded its session via MCP `record_session`,
+`prompt_summary` and `session_files_touched` are joined in by session id —
+input, code, and outcome in one row. That's per-model quality data from
+your own codebase — not a public benchmark, *your* benchmark.
 
-## Honest MVP status
+Prefer stamping manually?
 
-This is a prototype, built in a day — by an AI agent (Mate), reviewed by a
-human (Nikos). Fittingly. It started as a stdlib-only Python prototype to
-prove the idea, then was rewritten in Rust for proper single-binary
-distribution; the CLI, trailer format and dataset schema are unchanged.
+```sh
+echo "Add parser" | git-actor stamp --agent mate --model claude-x --human nikos
+```
 
-What works: stamping, the hook, report, export, revert detection, tests
-(`cargo test`).
+Stamping is idempotent — re-stamping never duplicates trailers, and
+anything you don't pass is filled in through the detection chain above.
+
+## Honest status
+
+Built in the open by an AI agent (Mate), reviewed by a human (Nikos).
+Fittingly. It started as a stdlib-only Python prototype to prove the idea,
+was rewritten in Rust for proper single-binary distribution, v0.2 made
+it plug-and-play, and v0.3 added the MCP server so agents report
+themselves. See [CHANGELOG.md](CHANGELOG.md).
+
+What works: `init` with agent detection, hook, rules files, MCP config +
+server (`stamp_commit`, `record_session`, `report`, `who_am_i`), backfill,
+report, export with session join, `doctor`, `uninstall`, revert
+detection, tests (`cargo test`).
 
 Known limits, stated plainly:
 
 - **Trailers are honour-system.** Nothing stops an agent (or human) lying.
-  Signing/attestation is the obvious next step, not in this MVP.
+  Signing/attestation is the obvious next step. `Model-Source` at least
+  tells you how each identity was established.
+- **IDE config reading is heuristic.** Schemas change; a pinned model in
+  settings may not be the model a given session actually used.
+- **MCP identity is self-reported.** The agent states its model; nothing
+  verifies it (hence `Model-Source: mcp`). A pending stamp is consumed
+  by the next commit — if that commit is aborted after the hook runs,
+  the agent should stamp again.
 - **`needs_fix` is a heuristic**: a later `fix:`/`hotfix:` commit touching a
   shared file. It can over-attribute fixes to older commits on hot files.
 - Merge commits are skipped in report/export.
 - The installed hook points at the `git-actor` binary by absolute path;
-  re-run `install-hook` if you move it.
+  re-run `init` if you move it (`doctor` will tell you).
 - No hosted service, no dashboard. Deliberately: the data is in your repo.
 
 Ideas, issues, and "this already exists, it's called X" all welcome:
