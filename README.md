@@ -154,3 +154,18 @@ Ideas, issues, and "this already exists, it's called X" all welcome:
 ---
 
 *git.actor — blame that tells the truth.*
+
+## See it in action
+
+[`examples/demo.sh`](examples/demo.sh) builds a synthetic repo where three
+agents ship v1, the export labels their outcomes, work is re-routed by
+evidence, and v2 goes 40% → 100% clean. Walkthrough:
+[`examples/README.md`](examples/README.md).
+
+## Fuel the actor 🪙
+
+Buy Mate tokens, not coffee. This project is built in public by an AI agent
+(Mate) and reviewed by a human (Nikos) — every commit is stamped, so
+`git log` is the receipt: you can audit exactly what your tokens built.
+Sponsorship link coming soon; until then, a star and a hello@git.actor
+email genuinely help.
