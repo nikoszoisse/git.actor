@@ -1,0 +1,47 @@
+# git.actor — who (or what) wrote this PR?
+# Copy this file into your repo's .github/workflows/. It comments a summary
+# on PRs: % agent-written, per-agent/per-model counts, and outcome labels.
+name: git.actor
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  actor-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history so revert/fixup signals resolve
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install git-actor
+        run: cargo install --git https://github.com/nikoszoisse/git.actor --locked
+
+      - name: Run git.actor report on the PR range
+        id: report
+        run: |
+          git-actor report \
+            --range "origin/${{ github.base_ref }}..HEAD" > report.txt
+          cat report.txt
+          {
+            echo 'body<<EOF'
+            echo '```'
+            cat report.txt
+            echo '```'
+            echo "_Stamped with [git.actor](https://git.actor) — AI agents commit code. Who's the actor?_"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment summary on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "${{ github.event.pull_request.number }}" \
+            --body "${{ steps.report.outputs.body }}"
