@@ -849,6 +849,8 @@ fn init_merges_mcp_configs_and_uninstall_removes_only_ours() {
     assert_eq!(cursor["custom"], true);
     let ours = &cursor["mcpServers"]["git-actor"];
     assert_eq!(ours["args"][0], "mcp");
+    assert_eq!(ours["args"][1], "--repo");
+    assert_eq!(ours["args"][2], "${workspaceFolder}");
     assert!(
         Path::new(ours["command"].as_str().unwrap()).exists(),
         "init writes this binary's absolute path: {ours}"
@@ -860,6 +862,10 @@ fn init_merges_mcp_configs_and_uninstall_removes_only_ours() {
     let claude: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(repo.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(claude["mcpServers"]["git-actor"]["args"][0], "mcp");
+    assert_eq!(
+        claude["mcpServers"]["git-actor"]["args"][2],
+        "${CLAUDE_PROJECT_DIR:-.}"
+    );
 
     // Idempotent re-run.
     let out = actor_home(&home, &["init", "--repo", repo.to_str().unwrap()], &[]);
@@ -920,6 +926,7 @@ fn init_mcp_flags() {
             .unwrap();
     assert_eq!(vscode["servers"]["git-actor"]["type"], "stdio");
     assert_eq!(vscode["servers"]["git-actor"]["args"][0], "mcp");
+    assert_eq!(vscode["servers"]["git-actor"]["args"][2], "${workspaceFolder}");
 }
 
 #[test]
