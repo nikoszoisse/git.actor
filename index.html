@@ -6,7 +6,7 @@
 <title>git.actor — AI agents commit code. Who's the actor?</title>
 <meta name="description" content="Identity, attribution and audit trails for AI-generated commits. Know the human, the agent and the model behind every change.">
 <meta property="og:title" content="git.actor — Who committed that?">
-<meta property="og:description" content="Your repo has a new author. It isn't human. git.actor is exploring identity and attribution for AI coding agents.">
+<meta property="og:description" content="Your repo has a new author. It isn't human. git.actor is an open-source Rust CLI that stamps agent, model, session and reviewer onto every AI-written commit — and exports the retraining dataset hiding in your repo.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://git.actor/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%AD%3C/text%3E%3C/svg%3E">
@@ -48,8 +48,9 @@
 
   <p class="lede">Your repo has a new author. It isn't human, it never sleeps,
      and <code>git blame</code> still points at you. <strong>git.actor</strong> is
-     exploring identity, attribution and audit trails for AI-generated commits —
-     so every change can name the human, the agent and the model behind it.</p>
+     a tiny open-source Rust CLI that stamps the agent, model, session and
+     human reviewer onto every AI-written commit — so every change can name
+     who, and what, actually wrote it.</p>
 
   <div class="card"><span class="dim">commit</span>  9f3c1a2
 <span class="dim">author</span>  <span class="human">nikos</span> <span class="dim">(human, accountable)</span>
@@ -62,21 +63,27 @@
     <li><strong>Review with context.</strong> See the model, session and instructions behind a diff before you approve it — not after it breaks.</li>
     <li><strong>Audit trails by default.</strong> When compliance, a client or your future self asks “who did this?”, the repo should already know.</li>
     <li><strong>Credit where due.</strong> Agents are actors in our repos now. It's time the cast list said so.</li>
+    <li><strong>Retraining data, for free.</strong> Your repo is already a labelled dataset: agent code that survived, got fixed, or got reverted. git.actor exports it as JSONL — per agent, per model — so you can evaluate models on your codebase, not public benchmarks.</li>
   </ul>
 
-  <h2><span class="prompt">$</span>status</h2>
-  <p>Early and building in the open. If you're shipping with coding agents and
-     attribution keeps you up at night — or you just like the name — say hello.
-     The best version of this gets designed with the teams who feel the problem first.</p>
+  <h2><span class="prompt">$</span>try it</h2>
+  <p>Open source, single Rust binary, no server and no account. The identity
+     travels with the commit, in plain git trailers any tool can read.</p>
+
+  <div class="card"><span class="prompt">$</span> cargo install --git https://github.com/nikoszoisse/git.actor
+<span class="prompt">$</span> git-actor install-hook --repo /path/to/your/repo
+<span class="prompt">$</span> git-actor report   <span class="dim"># who wrote this repo?</span>
+<span class="prompt">$</span> git-actor export   <span class="dim"># the labelled retraining dataset</span></div>
 
   <div class="cta-row">
-    <a class="cta" href="mailto:hello@git.actor?subject=git.actor%20—%20count%20me%20in">Get in touch</a>
+    <a class="cta" href="https://github.com/nikoszoisse/git.actor">Get it on GitHub</a>
+    <a class="ghost" href="mailto:hello@git.actor?subject=git.actor%20—%20count%20me%20in">Get in touch</a>
     <a class="ghost" href="mailto:hello@git.actor?subject=git.actor%20—%20about%20the%20name">Enquire about the name</a>
   </div>
 
   <footer>
     git.actor · identity for the agents in your repo 🎭<br>
-    Built in the open · <a href="mailto:hello@git.actor">hello@git.actor</a>
+    Built in the open · <a href="https://github.com/nikoszoisse/git.actor">github.com/nikoszoisse/git.actor</a> · <a href="mailto:hello@git.actor">hello@git.actor</a>
   </footer>
 </main>
 </body>
