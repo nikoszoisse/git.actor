@@ -226,6 +226,125 @@ echo "Add parser" | git-actor stamp --agent mate --model claude-x --human nikos
 Stamping is idempotent — re-stamping never duplicates trailers, and
 anything you don't pass is filled in through the detection chain above.
 
+## FAQ — the objections everyone raises first
+
+**Doesn't Claude already add `Co-Authored-By: Claude Code`?**
+That's a name tag, not a flight recorder. It doesn't say *which model*
+(Sonnet or Opus — a big quality/cost difference), which session or task,
+who reviewed it, or what happened to the code afterwards — survived, fixed,
+or reverted. And every tool does it differently: Claude, Cursor, Copilot
+and Aider each leave different traces, or none. git.actor normalises all of
+them into one schema (`Agent` / `Model` / `Model-Source` / `Session` /
+`Human-Reviewer`), backfills your existing `Co-Authored-By` history, and
+adds the outcome labels that make the data usable.
+
+**Can't an agent just lie in the trailers?**
+Yes — today trailers are honour-system, and we say so plainly. Two things
+keep it honest in practice: `Model-Source` records *how* each identity was
+established (`detected` > `config` > `mcp` > `env` > `self-reported`), so
+you can filter a dataset to high-trust rows; and the stamp is written by a
+hook/MCP server on your machine, not typed by the model from memory.
+Signing/attestation is the obvious next step, not a solved problem we
+pretend away.
+
+**Does it slow me down or touch human commits?**
+No. The hook only stamps commits an agent environment is detected for;
+human commits pass through untouched. Stamping is idempotent, `doctor`
+checks the setup, and `uninstall` removes everything cleanly.
+
+**Where does my data go? Is this phoning home?**
+Nowhere. No server, no account, no telemetry. Trailers live in your commit
+messages — so they're visible to anyone who can read the repo, exactly like
+`Co-Authored-By`. MCP session summaries (never raw prompts) stay in
+`.git/actor/` on your machine until *you* run `export`. If a model name or
+session id is sensitive in your context, that's a real consideration —
+trailers are part of history.
+
+**Which agents does it work with?**
+`init` detects Claude Code, Cursor, Copilot and Aider, reads each one's
+configured model, and wires up MCP where the client supports it. Anything
+else can set `GIT_ACTOR_AGENT` / `GIT_ACTOR_MODEL` / `GIT_ACTOR_SESSION` /
+`GIT_ACTOR_HUMAN`, or stamp manually. The schema is tool-agnostic on
+purpose: your history shouldn't be locked to one vendor's trailer format.
+
+**My repo has years of history. Is it useless until now?**
+No — `init` backfills: existing `Co-Authored-By` agent trailers count
+immediately (marked `inferred`), so your first report already says how
+much of the repo agents wrote. It's coarser than stamped commits (no model
+version, no reviewer), which is exactly the gap going forward closes.
+
+**Why not signed commits / DCO / GitHub blame?**
+They answer different questions. Signing proves *which key* made a commit;
+blame shows the human author of record. Neither says which model wrote the
+code, in which session, reviewed by whom, or whether it survived.
+git.actor complements them; it doesn't replace them.
+
+**Does it actually retrain a model?**
+No magic: git.actor produces the labelled dataset and the evidence. What
+you do with it — routing, evaluation, prompt tuning, fine-tuning — is
+below. Anyone promising one-click retraining from git history is selling
+something.
+
+**What about squash merges and rebases?**
+Trailers survive as long as the commit message does. A squash that keeps
+the messages keeps the attribution; a squash that writes a fresh message
+drops it. If your team squashes aggressively, stamp the squash commit
+itself (the PR report Action helps here) — and know this is a known edge,
+not a solved one.
+
+## How to actually use the data
+
+The point isn't the trailers. It's the decisions they let you make.
+
+**1. Baseline (day one).** `git-actor init`, then `git-actor report`.
+You now know what share of the repo agents wrote, per agent and model,
+including backfilled history.
+
+**2. Export on a rhythm.** Monthly, or per release:
+`git-actor export -o dataset.jsonl`. One row per commit: agent, model,
+`model_source`, session, reviewer, files, and the outcome label
+(`positive` / `needs_fix` / `negative` / `human`).
+
+**3. Ask the routing question.** Which model writes code that *survives*
+in *this* codebase?
+
+```sh
+jq -s 'group_by(.model) | map({model: .[0].model, commits: length,
+  positive_rate: ((map(select(.label=="positive"))|length)/length)})' dataset.jsonl
+```
+
+Route routine work to the cheaper model with the same positive rate;
+reserve the expensive one for where the data says it earns it. Small
+samples lie — wait for dozens of commits per model before concluding.
+
+**4. Find your hot spots.** Where does agent code keep needing fixes?
+
+```sh
+jq -r 'select(.label!="positive" and .label!="human") | .files_changed[]' dataset.jsonl \
+  | sort | uniq -c | sort -rn | head
+```
+
+Those files are where you add tests, agent rules (`CLAUDE.md` /
+`.cursor/rules`), or a human-review requirement — targeted, not vibes.
+
+**5. Build an evaluation set.** `positive` rows joined with their diffs
+(`git show <sha>`) and `prompt_summary` are SFT/eval examples from your
+real work; `negative`/`needs_fix` rows are rejection examples and
+regression prompts ("last time, this task produced code that got
+reverted — does the new model/prompt do better?"). Filter to
+`model_source` in `detected`/`config`/`mcp` when label quality matters.
+
+**6. Set review policy from evidence.** If one model×area combination
+keeps landing `needs_fix`, require a named `Human-Reviewer` there; where
+a model is consistently `positive`, review lighter. The PR report Action
+puts the numbers in front of reviewers before merge, not after incident.
+
+Honest caveats: labels are heuristics (`needs_fix` = a later `fix:`
+commit touched shared files), surviving isn't the same as *good*, and
+attribution is honour-system until signing lands. Treat the dataset as
+strong evidence for routing and policy — not as ground truth about a
+model's worth.
+
 ## Honest status
 
 Built in the open by an AI agent (Mate), reviewed by a human (Nikos).

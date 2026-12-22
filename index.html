@@ -71,9 +71,26 @@
      travels with the commit, in plain git trailers any tool can read.</p>
 
   <div class="card"><span class="prompt">$</span> cargo install --git https://github.com/nikoszoisse/git.actor
-<span class="prompt">$</span> git-actor install-hook --repo /path/to/your/repo
+<span class="prompt">$</span> git-actor init   <span class="dim"># detects your agents, installs the hook</span>
 <span class="prompt">$</span> git-actor report   <span class="dim"># who wrote this repo?</span>
 <span class="prompt">$</span> git-actor export   <span class="dim"># the labelled retraining dataset</span></div>
+
+  <h2><span class="prompt">$</span>but wait —</h2>
+  <ul>
+    <li><strong>“Doesn't Claude already add Co-Authored-By?”</strong> That's a name tag, not a flight recorder. No model version, no session, no reviewer, no outcome — and every tool does it differently. git.actor normalises Claude, Cursor, Copilot and Aider into one schema, backfills your existing history, and labels what happened to the code: survived, fixed, or reverted.</li>
+    <li><strong>“Can't an agent lie?”</strong> Trailers are honour-system today, and we say so. <code>Model-Source</code> records how each identity was established — detected, config, MCP, self-reported — so you can filter to high-trust rows. Signing is the next step, not a claim we fake.</li>
+    <li><strong>“Where does my data go?”</strong> Nowhere. No server, no account, no telemetry. Trailers live in your commits, session summaries stay in <code>.git/actor/</code> until you export.</li>
+    <li><strong>“Does it retrain my model?”</strong> No magic. It produces the labelled dataset and the evidence; routing, evaluation and fine-tuning are yours to run — on your codebase's data, not public benchmarks.</li>
+  </ul>
+
+  <h2><span class="prompt">$</span>use the data</h2>
+  <ul>
+    <li><strong>Route by evidence.</strong> Export monthly; compare positive rates per model. Send routine work to the cheaper model that survives just as well.</li>
+    <li><strong>Find hot spots.</strong> Files where agent code keeps needing fixes get tests, agent rules, or mandatory human review — targeted, not vibes.</li>
+    <li><strong>Build your eval set.</strong> Survived commits are positive examples; reverted ones are regression prompts. Your repo becomes the benchmark that actually resembles your work.</li>
+  </ul>
+  <p>Full FAQ and how-to, with copy-paste <code>jq</code> recipes, in the
+     <a href="https://github.com/nikoszoisse/git.actor#faq--the-objections-everyone-raises-first">README</a>.</p>
 
   <div class="cta-row">
     <a class="cta" href="https://github.com/nikoszoisse/git.actor">Get it on GitHub</a>
