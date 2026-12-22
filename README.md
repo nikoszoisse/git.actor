@@ -241,7 +241,7 @@ adds the outcome labels that make the data usable.
 **Can't an agent just lie in the trailers?**
 Yes — today trailers are honour-system, and we say so plainly. Two things
 keep it honest in practice: `Model-Source` records *how* each identity was
-established (`detected` > `config` > `mcp` > `env` > `self-reported`), so
+established (`detected` > `config` > `env` > `mcp` > `self-reported`), so
 you can filter a dataset to high-trust rows; and the stamp is written by a
 hook/MCP server on your machine, not typed by the model from memory.
 Signing/attestation is the obvious next step, not a solved problem we

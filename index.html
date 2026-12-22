@@ -78,7 +78,7 @@
   <h2><span class="prompt">$</span>but wait —</h2>
   <ul>
     <li><strong>“Doesn't Claude already add Co-Authored-By?”</strong> That's a name tag, not a flight recorder. No model version, no session, no reviewer, no outcome — and every tool does it differently. git.actor normalises Claude, Cursor, Copilot and Aider into one schema, backfills your existing history, and labels what happened to the code: survived, fixed, or reverted.</li>
-    <li><strong>“Can't an agent lie?”</strong> Trailers are honour-system today, and we say so. <code>Model-Source</code> records how each identity was established — detected, config, MCP, self-reported — so you can filter to high-trust rows. Signing is the next step, not a claim we fake.</li>
+    <li><strong>“Can't an agent lie?”</strong> Trailers are honour-system today, and we say so. <code>Model-Source</code> records how each identity was established — detected, config, env, MCP, self-reported — so you can filter to high-trust rows. Signing is the next step, not a claim we fake.</li>
     <li><strong>“Where does my data go?”</strong> Nowhere. No server, no account, no telemetry. Trailers live in your commits, session summaries stay in <code>.git/actor/</code> until you export.</li>
     <li><strong>“Does it retrain my model?”</strong> No magic. It produces the labelled dataset and the evidence; routing, evaluation and fine-tuning are yours to run — on your codebase's data, not public benchmarks.</li>
   </ul>
