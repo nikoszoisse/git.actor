@@ -215,6 +215,33 @@ There's also a GitHub Action template in
 [`.github/workflows/git-actor.yml`](.github/workflows/git-actor.yml) that
 posts this summary as a PR comment.
 
+## Check: no anonymous agent commits
+
+```sh
+git-actor check --range origin/main..HEAD
+```
+
+A CI gate. It fails when an agent commit in the range does not name its
+model, session and human reviewer, and lists what each one is missing. Pick
+the fields with `--require`, and add `--json` for machines.
+
+The hook fills in the model and, for Claude Code, Codex and Copilot CLI, the
+session. Nobody fills in the reviewer for you: set `GIT_ACTOR_HUMAN` or add
+the trailer. So `--require model,session` is an easy place to start.
+
+In GitHub Actions, after installing git-actor:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0 # the check fails if it cannot see the base branch
+- run: git-actor check --range "origin/${{ github.base_ref }}..HEAD" --require model,session
+```
+
+It can only check commits that say an agent wrote them. An agent commit with
+no trailer looks human, so the output counts those too. Merge commits are
+skipped.
+
 ## Export: the retraining dataset
 
 ```sh

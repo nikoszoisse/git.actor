@@ -17,6 +17,9 @@ All notable changes to git-actor. Format follows
 
 - `report` groups agent commits by session: the latest five in the terminal,
   the latest 20 in the HTML page and all of them in `--json`.
+- `git-actor check --range <range>` fails when an agent commit does not name
+  its model, session and human reviewer. `--require` picks the fields. It
+  also fails when the range cannot be read, for example in a shallow clone.
 - `--fix-window DAYS` on `report` and `export`.
 - `export` rows carry `days_to_first_fix` and `settled`. `report` shows how
   many positives may still change, and the agent and human fix rates by the
