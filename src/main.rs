@@ -40,6 +40,8 @@
 //!
 //! Identity can also come from the environment (what the hook uses):
 //!     GIT_ACTOR_AGENT, GIT_ACTOR_MODEL, GIT_ACTOR_SESSION, GIT_ACTOR_HUMAN
+//! For Claude Code commits the hook also reads CLAUDE_CODE_SESSION_ID when
+//! no session was given; GIT_ACTOR_NO_SESSION=1 turns that off.
 
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -1286,7 +1288,7 @@ fn rules_section(agent_hint: &str) -> String {
          ```\n\
          Agent: {agent_hint}\n\
          Model: <the exact model you are running as>\n\
-         Session: <session id, if you know it>\n\
+         Session: <session id, only if you know it; Claude Code's is filled in by the hook>\n\
          Human-Reviewer: <the human who asked for / reviewed this, if known>\n\
          ```\n\n\
          - If a prepare-commit-msg hook is installed it stamps automatically \
@@ -2022,6 +2024,29 @@ fn cmd_stamp(
     Ok(())
 }
 
+/// The session id Claude Code exports to the commands it runs. Only used
+/// when nothing else named a session, and never for a commit being
+/// replayed (rebase, cherry-pick, amend of a stamped commit): that work
+/// belongs to an earlier session.
+fn claude_code_session(msg_file: &str, message: &str, ident: &Identity) -> Option<String> {
+    if ident.session.is_some()
+        || ident.agent.as_deref() != Some("claude-code")
+        || env_var("GIT_ACTOR_NO_SESSION").is_some()
+        || parse_trailers(message).contains_key("Actor-Version")
+    {
+        return None;
+    }
+    let git_dir = Path::new(msg_file).parent()?;
+    let replaying = ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"]
+        .iter()
+        .any(|marker| git_dir.join(marker).exists());
+    if replaying {
+        return None;
+    }
+    env_var("CLAUDE_CODE_SESSION_ID")
+        .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
 fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
     let message = std::fs::read_to_string(msg_file).map_err(|e| e.to_string())?;
 
@@ -2029,7 +2054,8 @@ fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
     // `stamp_commit` for exactly this commit. Apply it, then clear it
     // so it can never stamp a second commit by accident.
     if let Some((pending_path, pending)) = find_pending(msg_file) {
-        let ident = pending.identity();
+        let mut ident = pending.identity();
+        ident.session = claude_code_session(msg_file, &message, &ident).or(ident.session);
         std::fs::write(msg_file, stamp_message(&message, &ident))
             .map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&pending_path);
@@ -2047,7 +2073,8 @@ fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
         return Ok(());
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let ident = resolve_identity(None, None, None, None, &message, &cwd);
+    let mut ident = resolve_identity(None, None, None, None, &message, &cwd);
+    ident.session = claude_code_session(msg_file, &message, &ident).or(ident.session);
     std::fs::write(msg_file, stamp_message(&message, &ident)).map_err(|e| e.to_string())
 }
 

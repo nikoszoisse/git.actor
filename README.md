@@ -77,6 +77,14 @@ No agents detected? It still works: set `GIT_ACTOR_AGENT` /
 `GIT_ACTOR_MODEL` / `GIT_ACTOR_SESSION` / `GIT_ACTOR_HUMAN` in your agent's
 environment, or let `Co-Authored-By:` trailers speak for themselves.
 
+### Sessions
+
+Claude Code tells the commands it runs which session they belong to
+(`CLAUDE_CODE_SESSION_ID`), so the hook fills in the `Session:` trailer by
+itself. A session given explicitly still wins, and rebased or cherry-picked
+commits are left as they were. Set `GIT_ACTOR_NO_SESSION=1` to keep session
+ids out of your history. Other agents can use `GIT_ACTOR_SESSION` or MCP.
+
 ### How the model is identified (and how much to trust it)
 
 IDEs don't tell git which model wrote a commit, so git-actor resolves it

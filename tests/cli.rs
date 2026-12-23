@@ -50,6 +50,7 @@ fn actor(args: &[&str]) -> Output {
         .env_remove("GIT_ACTOR_AGENT")
         .env_remove("GIT_ACTOR_MODEL")
         .env_remove("GIT_ACTOR_SESSION")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("GIT_ACTOR_HUMAN")
         .env_remove("ANTHROPIC_MODEL")
         .env_remove("AIDER_MODEL")
@@ -65,6 +66,7 @@ fn actor_home(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env_remove("GIT_ACTOR_AGENT")
         .env_remove("GIT_ACTOR_MODEL")
         .env_remove("GIT_ACTOR_SESSION")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("GIT_ACTOR_HUMAN")
         .env_remove("ANTHROPIC_MODEL")
         .env_remove("AIDER_MODEL");
@@ -1044,4 +1046,98 @@ fn report_html_empty_repo_writes_nothing() {
     assert!(out.status.success());
     assert!(stdout(&out).contains("No commits yet"));
     assert!(!file.exists());
+}
+
+/// Run real git with the hook active, as Claude Code in session `session`.
+fn git_as_claude(repo: &Path, session: &str, args: &[&str], envs: &[(&str, &str)]) {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("HOME", "/nonexistent-git-actor-test-home")
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .env("GIT_EDITOR", "true")
+        .env_remove("GIT_ACTOR_AGENT")
+        .env_remove("GIT_ACTOR_MODEL")
+        .env_remove("GIT_ACTOR_SESSION")
+        .env_remove("GIT_ACTOR_NO_SESSION");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn message(repo: &Path, rev: &str) -> String {
+    git(repo, &["log", "-1", "--format=%B", rev])
+}
+
+const CLAUDE_MESSAGE: &str = "Agent work\n\nCo-Authored-By: Claude <noreply@anthropic.com>";
+
+fn hooked_repo(name: &str) -> PathBuf {
+    let repo = temp_repo(name);
+    commit_file(&repo, "base.txt", "base\n", "init");
+    let out = actor(&["install-hook", "--repo", repo.to_str().unwrap()]);
+    assert!(out.status.success());
+    repo
+}
+
+fn claude_commit(repo: &Path, session: &str, file: &str, msg: &str, envs: &[(&str, &str)]) {
+    std::fs::write(repo.join(file), file).unwrap();
+    git(repo, &["add", file]);
+    git_as_claude(repo, session, &["commit", "-q", "-m", msg], envs);
+}
+
+#[test]
+fn hook_fills_claude_code_session() {
+    let repo = hooked_repo("session");
+    claude_commit(&repo, "sess-a", "a.txt", CLAUDE_MESSAGE, &[]);
+    assert!(message(&repo, "HEAD").contains("Session: sess-a"));
+
+    // An explicit session wins.
+    let explicit = [("GIT_ACTOR_SESSION", "mine")];
+    claude_commit(&repo, "sess-a", "b.txt", CLAUDE_MESSAGE, &explicit);
+    assert!(message(&repo, "HEAD").contains("Session: mine"));
+
+    // Opt-out, a human commit, another agent, and an unsafe value.
+    let opt_out = [("GIT_ACTOR_NO_SESSION", "1")];
+    claude_commit(&repo, "sess-a", "c.txt", CLAUDE_MESSAGE, &opt_out);
+    assert!(!message(&repo, "HEAD").contains("Session:"));
+    claude_commit(&repo, "sess-a", "d.txt", "Human work", &[]);
+    assert_eq!(message(&repo, "HEAD"), "Human work");
+    let other = [("GIT_ACTOR_AGENT", "mate")];
+    claude_commit(&repo, "sess-a", "e.txt", "Other agent", &other);
+    assert!(!message(&repo, "HEAD").contains("Session:"));
+    claude_commit(&repo, "x\nAgent: evil", "f.txt", CLAUDE_MESSAGE, &[]);
+    assert!(!message(&repo, "HEAD").contains("evil"));
+}
+
+#[test]
+fn hook_does_not_claim_replayed_commits() {
+    let repo = hooked_repo("session-replay");
+    git(&repo, &["switch", "-q", "-c", "work"]);
+    claude_commit(&repo, "sess-a", "a.txt", CLAUDE_MESSAGE, &[]);
+    // As if written before the session was recorded.
+    let hook = repo.join(".git/hooks/prepare-commit-msg");
+    std::fs::rename(&hook, repo.join("hook.off")).unwrap();
+    commit_file(&repo, "b.txt", "b\n", CLAUDE_MESSAGE);
+    std::fs::rename(repo.join("hook.off"), &hook).unwrap();
+    git(&repo, &["switch", "-q", "main"]);
+    commit_file(&repo, "c.txt", "c\n", "move main");
+
+    git_as_claude(&repo, "sess-b", &["cherry-pick", "work"], &[]);
+    assert!(!message(&repo, "HEAD").contains("sess-b"));
+    git_as_claude(&repo, "sess-b", &["reset", "-q", "--hard", "HEAD~1"], &[]);
+
+    git_as_claude(&repo, "sess-b", &["rebase", "-q", "main", "work"], &[]);
+    assert!(!message(&repo, "HEAD").contains("sess-b"));
+    assert!(message(&repo, "HEAD~1").contains("Session: sess-a"));
+
+    git_as_claude(&repo, "sess-b", &["reset", "-q", "--hard", "HEAD~1"], &[]);
+    git_as_claude(&repo, "sess-b", &["commit", "-q", "--amend", "--no-edit"], &[]);
+    assert!(message(&repo, "HEAD").contains("Session: sess-a"));
 }
