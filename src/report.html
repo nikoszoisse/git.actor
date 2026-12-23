@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__REPO__ agent commits</title>
+<meta name="claude:search" content="A git.actor report on how much of the __REPO__ repository was written by AI agents. It shows agent and human commits per month, commits by model, and how often a commit was followed by a fix, with filters for period and fix window. Also known as an AI attribution or agent commit dashboard.">
+<style>
+:root{color-scheme:light;--bg:#f7f7f6;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e6e6e4;--agent:#257de0;--human:#f47230}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#333;--agent:#338ced;--human:#e76624}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#333;--agent:#338ced;--human:#e76624}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:28px 16px 48px}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 2px}
+p{margin:0}.sub{color:var(--ink2);font-size:13px}.filters{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}
+select{font:inherit;padding:5px 8px;border:1px solid var(--grid);border-radius:6px;background:var(--card);color:var(--ink);margin-left:6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:16px;margin-top:12px;min-width:0}
+.tiles .card{margin:0}.val{font-size:28px;font-weight:600}.legend{display:flex;gap:16px;font-size:13px;margin:8px 0}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+svg{display:block;width:100%}svg text{fill:var(--ink2);font-size:12px}.hit:hover,.hit:focus{fill:var(--ink);fill-opacity:.06;outline:none}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}th,td{text-align:right;padding:6px 8px;border-top:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}th{color:var(--ink2);font-weight:500;border:0}th:first-child,td:first-child,#models th:nth-child(2),#models td:nth-child(2){text-align:left}
+.bar{display:block;height:12px;background:var(--agent);border-radius:0 4px 4px 0;min-width:2px}td.b{width:35%;min-width:90px}
+summary{cursor:pointer;font-size:13px;color:var(--ink2);margin-top:10px}
+#tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--grid);border-radius:6px;padding:8px 10px;font-size:13px;white-space:pre;box-shadow:0 2px 10px #0002;display:none}
+</style></head><body><main>
+<h1 id="title"></h1><p class="sub" id="span"></p>
+<div class="filters"><label>Period<select id="period"><option value="0">All history</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="180">Last 180 days</option></select></label>
+<label>Fix window<select id="win"><option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option></select></label></div>
+<div class="tiles" id="tiles"></div>
+<section class="card"><h2>Commits per month</h2><p class="sub">By commit date. Human includes any agent work committed without a trailer.</p>
+<div class="legend"><span><i style="background:var(--agent)"></i>Agent</span><span><i style="background:var(--human)"></i>Human</span></div><div id="chart"></div>
+<details><summary>Show as table</summary><div class="scroll"><table id="months"></table></div></details></section>
+<section class="card"><h2>By model</h2><p class="sub">Agent commits, by agent and model</p><div class="scroll"><table id="models"></table></div></section>
+<section class="card"><h2>How to read the fix rate</h2><p class="sub" id="note"></p></section>
+</main><div id="tip"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),n=x=>x.toLocaleString('en');
+// row: [epoch seconds, agent or null, insertions, deletions, days to first fix or null, reverted, model]
+const last=Math.max(...D.rows.map(r=>r[0])),pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'n/a';
+const el=(t,txt,c)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(c)e.className=c;return e};
+const month=s=>new Date(s*1000).toISOString().slice(0,7);
+function fix(rows,w){const old=rows.filter(r=>r[0]<=last-w*86400);return{k:old.filter(r=>r[4]!=null&&r[4]<=w).length,n:old.length}}
+function table(t,head,rows){t.replaceChildren();const h=t.insertRow();head.forEach(x=>h.append(el('th',x)));rows.forEach(r=>{const tr=t.insertRow();r.forEach(x=>{if(x instanceof Node)tr.append(x);else tr.append(el('td',x))})})}
+function draw(){
+ const p=+$('period').value,w=+$('win').value,rows=D.rows.filter(r=>!p||r[0]>last-p*86400),A=rows.filter(r=>r[1]),H=rows.filter(r=>!r[1]),fa=fix(A,w),fh=fix(H,w),sum=(a,i)=>a.reduce((s,r)=>s+r[i],0);
+ $('title').textContent=D.repo+': who wrote it';$('span').textContent=n(rows.length)+' commits, '+month(Math.min(...rows.map(r=>r[0])))+' to '+month(last);
+ $('tiles').replaceChildren(...[['Agent-written commits',pct(A.length,rows.length),n(A.length)+' of '+n(rows.length)],['Fixed within '+w+' days, agent',pct(fa.k,fa.n),n(fa.k)+' of '+n(fa.n)+' commits'],['Fixed within '+w+' days, human',pct(fh.k,fh.n),n(fh.k)+' of '+n(fh.n)+' commits'],['Reverted',n(A.filter(r=>r[5]).length)+' agent',n(H.filter(r=>r[5]).length)+' human']].map(([l,v,s])=>{const c=el('div',null,'card');c.append(el('div',l,'sub'),el('div',v,'val'),el('div',s,'sub'));return c}));
+ const m=new Map;for(let d=new Date(month(Math.min(...rows.map(r=>r[0])))+'-01T00:00Z');d.getTime()<=last*1000;d.setUTCMonth(d.getUTCMonth()+1))m.set(d.toISOString().slice(0,7),[0,0]);
+ rows.forEach(r=>m.get(month(r[0]))[r[1]?0:1]++);const M=[...m];
+ table($('months'),['Month','Agent','Human','Agent share'],M.map(([k,[a,h]])=>[k,n(a),n(h),pct(a,a+h)]));chart(M);
+ const g=new Map;A.forEach(r=>{const k=r[1]+'\n'+r[6];g.has(k)?g.get(k).push(r):g.set(k,[r])});const G=[...g].sort((a,b)=>b[1].length-a[1].length),mx=G[0]?.[1].length;
+ table($('models'),['Agent','Model','','Commits','Lines added','Lines removed','Fixed within '+w+'d'],G.map(([k,v])=>{const f=fix(v,w),td=el('td',null,'b'),b=el('span',null,'bar');b.style.width=100*v.length/mx+'%';td.append(b);return[...k.split('\n'),td,n(v.length),n(sum(v,2)),n(sum(v,3)),f.n<20?'too few':pct(f.k,f.n)]}));
+ $('note').textContent='A commit counts as fixed when a later commit with a fix-style subject touches one of the same files within '+w+' days. It is a proxy: the later fix may be unrelated. Commits newer than the window are left out, and larger commits are more likely to match. Agent commits here touch a median of '+D.files[0]+' files, human commits '+D.files[1]+', so the two rates are not a like-for-like quality score. Agent commits are recognised by their trailers, so untagged agent work counts as human.';
+}
+function chart(M){
+ const W=$('chart').clientWidth,Hh=260,L=40,B=24,T=8,mx=Math.max(...M.map(([,v])=>v[0]+v[1])),raw=mx/4,e=10**Math.floor(Math.log10(raw)),st=Math.max(1,[1,2,5,10].map(x=>x*e).find(x=>x>=raw)),top=Math.ceil(mx/st)*st,y=v=>T+(Hh-B-T)*(1-v/top),bw=(W-L)/M.length,cw=Math.min(24,bw*.7),N='http://www.w3.org/2000/svg';
+ const s=document.createElementNS(N,'svg');s.setAttribute('viewBox',`0 0 ${W} ${Hh}`);s.setAttribute('height',Hh);
+ const add=(t,a,x)=>{const o=document.createElementNS(N,t);for(const k in a)o.setAttribute(k,a[k]);if(x!=null)o.textContent=x;s.append(o);return o};
+ const col=(x,a,b,c,r)=>{const h=b-a;if(h<=0)return;r=r?Math.min(4,h,cw/2):0;add('path',{d:`M${x},${b}V${a+r}q0,${-r} ${r},${-r}h${cw-2*r}q${r},0 ${r},${r}V${b}z`,style:`fill:var(--${c})`})};
+ for(let v=0;v<=top;v+=st){add('line',{x1:L,x2:W,y1:y(v),y2:y(v),style:'stroke:var(--grid)'});add('text',{x:L-8,y:y(v)+4,'text-anchor':'end'},n(v))}
+ const every=Math.ceil(80/bw);
+ M.forEach(([k,[a,h]],i)=>{const x=L+bw*i+(bw-cw)/2;col(x,y(a),y(0),'agent',!h);col(x,y(a+h),y(a)-(a?2:0),'human',1);
+  if((M.length-1-i)%every==0&&(i*bw+bw/2>20))add('text',{x:Math.min(x+cw/2,W-24),y:Hh-6,'text-anchor':'middle'},k);
+  const t=add('rect',{x:L+bw*i,y:T,width:bw,height:Hh-B-T,fill:'transparent',class:'hit',tabindex:0,role:'img','aria-label':`${k}: ${a} agent, ${h} human`});
+  const show=()=>{const q=t.getBoundingClientRect(),z=$('tip');z.textContent=`${k}\n${n(a)} agent\n${n(h)} human\n${pct(a,a+h)} agent-written`;z.style.display='block';z.style.left=Math.min(q.right+4,innerWidth-z.offsetWidth-8)+'px';z.style.top=q.top+20+'px'};
+  t.onpointerenter=t.onfocus=show;t.onpointerleave=t.onblur=()=>$('tip').style.display='none'});
+ $('chart').replaceChildren(s)}
+$('period').onchange=$('win').onchange=draw;addEventListener('resize',draw);draw();
+</script></body></html>

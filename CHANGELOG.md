@@ -3,6 +3,15 @@
 All notable changes to git-actor. Format follows
 [Keep a Changelog](https://keepachangelog.com); versions follow semver.
 
+## [Unreleased]
+
+### Added
+- `git-actor report --html <file>` writes the report as one self-contained
+  HTML page: commits per month, breakdown by agent and model, and agent and
+  human fix rates side by side within a 7, 14 or 30 day window. No names,
+  emails, commit subjects or file paths are included. The `needs_fix` label
+  in `report` and `export` is unchanged.
+
 ## [0.3.0] — agents introduce themselves (MCP)
 
 ### Added

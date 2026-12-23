@@ -970,3 +970,78 @@ fn export_joins_recorded_session() {
     assert!(by_subject("Human start")["prompt_summary"].is_null());
     assert!(by_subject("Human start")["session_files_touched"].is_null());
 }
+
+/// The JSON data block of a generated HTML report.
+fn html_data(html: &str) -> serde_json::Value {
+    let start = html.find(r#"type="application/json">"#).unwrap() + 24;
+    let end = start + html[start..].find("</script>").unwrap();
+    serde_json::from_str(&html[start..end]).unwrap()
+}
+
+#[test]
+fn report_html_is_self_contained_and_anonymous() {
+    let repo = scenario_repo();
+    let file = fake_home("html").join("report.html");
+    let out = actor(&[
+        "report",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--html",
+        file.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    assert!(stdout(&out).is_empty());
+
+    let html = std::fs::read_to_string(&file).unwrap();
+    assert!(!html.contains("__DATA__") && !html.contains("__REPO__"));
+    assert!(!html.contains("nikos@example.com"));
+    assert!(!html.contains("src=") && !html.contains("<link"));
+
+    let data = html_data(&html);
+    let rows = data["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let agents: Vec<_> = rows.iter().filter(|r| !r[1].is_null()).collect();
+    assert_eq!(agents.len(), 3);
+    assert_eq!(agents.iter().filter(|r| !r[4].is_null()).count(), 1);
+    assert_eq!(agents.iter().filter(|r| r[5] == true).count(), 1);
+}
+
+#[test]
+fn report_html_escapes_trailer_values() {
+    let repo = temp_repo("html-escape");
+    let evil = "</script><script>alert(1)</script>";
+    commit_file(
+        &repo,
+        "a.txt",
+        "a",
+        &format!("Add a\n\nAgent: mate\nModel: {evil}"),
+    );
+    let file = fake_home("html-escape").join("report.html");
+    let out = actor(&[
+        "report",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--html",
+        file.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    let html = std::fs::read_to_string(&file).unwrap();
+    assert!(!html.contains("alert(1)</script>"));
+    assert_eq!(html_data(&html)["rows"][0][6], evil);
+}
+
+#[test]
+fn report_html_empty_repo_writes_nothing() {
+    let repo = temp_repo("html-empty");
+    let file = fake_home("html-empty").join("report.html");
+    let out = actor(&[
+        "report",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--html",
+        file.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    assert!(stdout(&out).contains("No commits yet"));
+    assert!(!file.exists());
+}

@@ -193,6 +193,9 @@ enum Cmd {
         range: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Write the report as one self-contained HTML file
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        html: Option<String>,
     },
     /// Labelled JSONL dataset, one row per commit
     Export {
@@ -710,6 +713,8 @@ struct Commit {
     author: String,
     author_email: String,
     date: String,
+    /// Author date, epoch seconds.
+    timestamp: i64,
     subject: String,
     message: String,
     agent: Option<String>,
@@ -769,7 +774,7 @@ fn load_commits(repo: &str, rev_range: Option<&str>) -> Result<Vec<Commit>, Stri
         "log",
         "--reverse",
         "--no-merges",
-        "--pretty=format:%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1e",
+        "--pretty=format:%H%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%B%x1e",
     ];
     if let Some(r) = rev_range {
         args.push(r);
@@ -793,8 +798,9 @@ fn load_commits(repo: &str, rev_range: Option<&str>) -> Result<Vec<Commit>, Stri
         if record.trim().is_empty() {
             continue;
         }
-        let mut fields = record.splitn(5, '\x1f');
-        let (Some(sha), Some(author), Some(email), Some(date), Some(message)) = (
+        let mut fields = record.splitn(6, '\x1f');
+        let (Some(sha), Some(author), Some(email), Some(date), Some(timestamp), Some(message)) = (
+            fields.next(),
             fields.next(),
             fields.next(),
             fields.next(),
@@ -825,6 +831,7 @@ fn load_commits(repo: &str, rev_range: Option<&str>) -> Result<Vec<Commit>, Stri
             author: author.to_string(),
             author_email: email.to_string(),
             date: date.to_string(),
+            timestamp: timestamp.parse().unwrap_or(0),
             subject: message.trim().lines().next().unwrap_or("").to_string(),
             message: message.trim().to_string(),
             is_agent_commit: agent.is_some(),
@@ -2189,8 +2196,88 @@ fn format_report(
     lines.join("\n")
 }
 
-fn cmd_report(repo: &str, range: Option<&str>, json: bool) -> Result<(), String> {
+const REPORT_HTML: &str = include_str!("report.html");
+
+fn median(mut values: Vec<usize>) -> usize {
+    values.sort_unstable();
+    values.get(values.len() / 2).copied().unwrap_or(0)
+}
+
+/// The HTML report: one offline file with the data inlined. Author names,
+/// emails, subjects and file paths are left out so it is safer to share.
+fn render_html(repo_name: &str, commits: &[Commit]) -> Result<String, String> {
+    let when: HashMap<&str, i64> = commits
+        .iter()
+        .map(|c| (c.sha.as_str(), c.timestamp))
+        .collect();
+    let rows: Vec<serde_json::Value> = commits
+        .iter()
+        .map(|c| {
+            let days_to_fix = c
+                .fixup_commits
+                .iter()
+                .filter_map(|sha| when.get(sha.as_str()))
+                .map(|fixed| fixed - c.timestamp)
+                .filter(|gap| *gap >= 0)
+                .min()
+                .map(|gap| (gap as f64 / 86.4).round() / 1000.0);
+            let model = c
+                .agent
+                .as_ref()
+                .map(|_| c.model.as_deref().unwrap_or("(unspecified)"));
+            serde_json::json!([
+                c.timestamp,
+                c.agent,
+                c.insertions,
+                c.deletions,
+                days_to_fix,
+                !c.survived,
+                model
+            ])
+        })
+        .collect();
+    let median_files = |agent: bool| {
+        median(
+            commits
+                .iter()
+                .filter(|c| c.is_agent_commit == agent)
+                .map(|c| c.files.len())
+                .collect(),
+        )
+    };
+    let data = serde_json::json!({
+        "repo": repo_name,
+        "rows": rows,
+        "files": [median_files(true), median_files(false)],
+    });
+    // Trailers are free text: `<` must not be able to close the script tag.
+    let data = serde_json::to_string(&data)
+        .map_err(|e| e.to_string())?
+        .replace('<', "\\u003c");
+    let name = repo_name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;");
+    Ok(REPORT_HTML
+        .replace("__REPO__", &name)
+        .replace("__DATA__", &data))
+}
+
+fn cmd_report(
+    repo: &str,
+    range: Option<&str>,
+    json: bool,
+    html: Option<&str>,
+) -> Result<(), String> {
     let commits = load_commits(repo, range)?;
+    if let (Some(path), false) = (html, commits.is_empty()) {
+        let root = repo_root(repo)?;
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::write(path, render_html(&name, &commits)?)
+            .map_err(|e| format!("cannot write {path}: {e}"))?;
+        eprintln!("wrote report for {} commits to {path}", commits.len());
+        return Ok(());
+    }
     let (report, per_agent, per_model, per_reviewer) = build_report(&commits);
     if json {
         println!(
@@ -2610,7 +2697,12 @@ fn run() -> Result<(), String> {
             message,
         } => cmd_stamp(agent, model, session, human, message),
         Cmd::InstallHook { repo, force } => cmd_install_hook(&repo, force),
-        Cmd::Report { repo, range, json } => cmd_report(&repo, range.as_deref(), json),
+        Cmd::Report {
+            repo,
+            range,
+            json,
+            html,
+        } => cmd_report(&repo, range.as_deref(), json, html.as_deref()),
         Cmd::Export {
             repo,
             range,
