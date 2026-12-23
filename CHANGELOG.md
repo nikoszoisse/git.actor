@@ -9,12 +9,22 @@ All notable changes to git-actor. Format follows
 - `git-actor report --html <file>` writes the report as one self-contained
   HTML page: commits per month, breakdown by agent and model, and agent and
   human fix rates side by side within a 7, 14 or 30 day window. No names,
-  emails, commit subjects or file paths are included. The `needs_fix` label
-  in `report` and `export` is unchanged.
+  emails, commit subjects or file paths are included.
 - The hook fills in the `Session:` trailer for Claude Code, Copilot CLI and
   Codex from the id each one exports, when no session was given. Rebased,
   cherry-picked and already stamped commits keep what they had.
   `GIT_ACTOR_NO_SESSION=1` turns it off.
+
+- `--fix-window DAYS` on `report` and `export`.
+- `export` rows carry `days_to_first_fix` and `settled`. `report` shows how
+  many positives may still change, and the agent and human fix rates by the
+  same rule.
+
+### Changed
+- **`needs_fix` now counts only fixes within 14 days.** Before, any later fix
+  commit counted, so nearly every old commit on a busy file was labelled
+  `needs_fix`. `fixup_commits` lists the fixes inside the window. Use
+  `--fix-window 0` for the old labels.
 
 ## [0.3.0] — agents introduce themselves (MCP)
 

@@ -1165,3 +1165,87 @@ fn hook_reads_the_committing_agents_own_session() {
         assert!(text.contains(&format!("Session: {session}")), "{text}");
     }
 }
+
+/// Commit on day `day` of January 2026.
+fn commit_on(repo: &Path, day: u32, file: &str, msg: &str) {
+    std::fs::write(repo.join(file), format!("{day} {msg}")).unwrap();
+    git(repo, &["add", file]);
+    let date = format!("2026-01-{day:02}T12:00:00+00:00");
+    git(repo, &["commit", "-q", "-m", msg, "--date", &date]);
+}
+
+fn export_rows(repo: &Path, extra: &[&str]) -> Vec<serde_json::Value> {
+    let mut args = vec!["export", "--repo", repo.to_str().unwrap()];
+    args.extend(extra);
+    let out = actor(&args);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn fix_window_repo() -> PathBuf {
+    let repo = temp_repo("fix-window");
+    commit_on(&repo, 1, "edge.rs", &stamped("Edge", "mate", "claude-x"));
+    commit_on(&repo, 1, "late.rs", &stamped("Late", "mate", "claude-x"));
+    commit_on(&repo, 2, "human.rs", "Human");
+    commit_on(&repo, 15, "edge.rs", "fix: edge after 14 days");
+    commit_on(&repo, 16, "late.rs", "fix: late after 15 days");
+    commit_on(&repo, 20, "fresh.rs", &stamped("Fresh", "mate", "claude-x"));
+    repo
+}
+
+#[test]
+fn fix_window_limits_needs_fix() {
+    let repo = fix_window_repo();
+    let find = |rows: &[serde_json::Value], subject: &str| {
+        rows.iter().find(|r| r["subject"] == subject).unwrap().clone()
+    };
+
+    let rows = export_rows(&repo, &[]);
+    let edge = find(&rows, "Edge");
+    assert_eq!(edge["label"], "needs_fix");
+    assert_eq!(edge["settled"], true);
+    let late = find(&rows, "Late");
+    assert_eq!(late["label"], "positive");
+    assert_eq!(late["settled"], true);
+    assert_eq!(late["fixup_commits"].as_array().unwrap().len(), 0);
+    assert_eq!(late["days_to_first_fix"], 15.0);
+    let fresh = find(&rows, "Fresh");
+    assert_eq!(fresh["label"], "positive");
+    assert_eq!(fresh["settled"], false);
+    assert!(fresh["days_to_first_fix"].is_null());
+
+    for window in ["15", "0"] {
+        let rows = export_rows(&repo, &["--fix-window", window]);
+        assert_eq!(find(&rows, "Late")["label"], "needs_fix");
+    }
+}
+
+#[test]
+fn report_compares_agent_and_human_fix_rate() {
+    let repo = fix_window_repo();
+    let path = repo.to_str().unwrap();
+    let out = actor(&["report", "--repo", path, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["outcomes"]["positive"], 2);
+    assert_eq!(v["outcomes"]["needs_fix"], 1);
+    assert_eq!(v["outcomes"]["unsettled"], 1);
+    assert_eq!(v["fix_rate"]["window_days"], 14);
+    assert_eq!(v["fix_rate"]["agent_percent"], 50.0);
+    assert_eq!(v["fix_rate"]["human_percent"], 0.0);
+
+    let text = stdout(&actor(&["report", "--repo", path]));
+    assert!(text.contains("A fix counts for 14 days. 1 positive may still change."), "{text}");
+    assert!(text.contains("50.0% of agent commits, 0.0% of human"), "{text}");
+
+    let file = fake_home("window").join("r.html");
+    let html = file.to_str().unwrap();
+    let out = actor(&["report", "--repo", path, "--html", html, "--fix-window", "0"]);
+    assert!(!out.status.success());
+    let out = actor(&["report", "--repo", path, "--html", html, "--fix-window", "21"]);
+    assert!(out.status.success());
+    let data = html_data(&std::fs::read_to_string(&file).unwrap());
+    assert_eq!(data["window"], 21);
+}

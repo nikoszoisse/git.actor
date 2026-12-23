@@ -66,6 +66,7 @@ What happened to agent commits (the retraining signal):
   survived clean (positive):  2
   needed a fix (needs_fix):   2
   reverted (negative):        1
+  A fix counts for 14 days. 2 positive may still change.
 ```
 
 Without trailers, `git log` would just say "nikos wrote everything,
@@ -78,7 +79,8 @@ fared* at the same time.
 labelled by what happened next:
 
 - **`positive`** — agent code that survived review and stayed.
-- **`needs_fix`** — a later `fix:`/`hotfix:` commit touched the same files.
+- **`needs_fix`** — a `fix:`/`hotfix:` commit touched the same files within
+  14 days (`--fix-window`).
 - **`negative`** — the commit was reverted (`This reverts commit …`).
 - **`human`** — no agent trailers; your baseline.
 
@@ -108,6 +110,8 @@ agent, model, session, reviewer, files, diff size, and the outcome:
   "deletions": 0,
   "survived": true,
   "fixup_commits": ["3bf3cc4cd409bd86f98d21ee89f4990c2dea1da0"],
+  "days_to_first_fix": 4.0,
+  "settled": true,
   "label": "needs_fix"
 }
 ```
@@ -152,6 +156,7 @@ What happened to agent commits (the retraining signal):
   survived clean (positive):  4
   needed a fix (needs_fix):   0
   reverted (negative):        0
+  A fix counts for 14 days. 4 positive may still change.
 ```
 
 **v1: 2/5 agent commits positive (40%). v2: 4/4 (100%).** Same agents,
