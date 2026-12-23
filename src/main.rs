@@ -1768,7 +1768,13 @@ fn cmd_init(
         let (report, per_agent, per_model, per_reviewer) = build_report(&commits, DEFAULT_FIX_WINDOW);
         println!(
             "{}",
-            format_report(&report, &per_agent, &per_model, &per_reviewer)
+            format_report(
+                &report,
+                &per_agent,
+                &per_model,
+                &per_reviewer,
+                &session_stats(&commits),
+            )
         );
         println!();
         println!("Next: `git-actor export` for the labelled dataset,");
@@ -2158,6 +2164,86 @@ struct Report {
     agent_deletions: u64,
     outcomes: Outcomes,
     fix_rate: FixRate,
+    /// Distinct agent sessions, and the agent commits that name one.
+    session_count: usize,
+    commits_with_session: usize,
+}
+
+/// How one agent session fared.
+#[derive(Serialize)]
+struct SessionStats<'a> {
+    session: &'a str,
+    agent: &'a str,
+    commits: usize,
+    insertions: u64,
+    deletions: u64,
+    needs_fix: usize,
+    reverted: usize,
+    last_commit: &'a str,
+    #[serde(skip)]
+    last_timestamp: i64,
+}
+
+/// Agent commits grouped by session, latest first. The agent is part of the
+/// key: two tools can hand out the same id.
+fn session_stats(commits: &[Commit]) -> Vec<SessionStats<'_>> {
+    let mut index: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut sessions: Vec<SessionStats> = Vec::new();
+    for c in commits {
+        let (Some(agent), Some(session)) = (c.agent.as_deref(), c.session.as_deref()) else {
+            continue;
+        };
+        let i = *index.entry((agent, session)).or_insert_with(|| {
+            sessions.push(SessionStats {
+                session,
+                agent,
+                commits: 0,
+                insertions: 0,
+                deletions: 0,
+                needs_fix: 0,
+                reverted: 0,
+                last_commit: &c.date,
+                last_timestamp: c.timestamp,
+            });
+            sessions.len() - 1
+        });
+        let s = &mut sessions[i];
+        s.commits += 1;
+        s.insertions += c.insertions;
+        s.deletions += c.deletions;
+        s.needs_fix += usize::from(c.label == "needs_fix");
+        s.reverted += usize::from(c.label == "negative");
+        if c.timestamp > s.last_timestamp {
+            s.last_commit = &c.date;
+            s.last_timestamp = c.timestamp;
+        }
+    }
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.last_timestamp));
+    sessions
+}
+
+/// Sessions listed in the terminal report; `--json` has them all.
+const SESSIONS_SHOWN: usize = 5;
+
+fn format_sessions(sessions: &[SessionStats]) -> Vec<String> {
+    sessions
+        .iter()
+        .take(SESSIONS_SHOWN)
+        .map(|s| {
+            format!(
+                "  {}  {}  {}: {} commit{}, +{} / -{}, {} fixed, {} reverted",
+                s.last_commit.get(..10).unwrap_or(s.last_commit),
+                s.agent,
+                s.session,
+                s.commits,
+                if s.commits == 1 { "" } else { "s" },
+                s.insertions,
+                s.deletions,
+                s.needs_fix,
+                s.reverted
+            )
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -2248,6 +2334,8 @@ fn build_report(
                 .count(),
         },
         fix_rate: fix_rate(commits, fix_window),
+        session_count: session_stats(commits).len(),
+        commits_with_session: agent.iter().filter(|c| c.session.is_some()).count(),
     };
     (report, per_agent, per_model, per_reviewer)
 }
@@ -2257,6 +2345,7 @@ fn format_report(
     per_agent: &[(String, usize)],
     per_model: &[(String, usize)],
     per_reviewer: &[(String, usize)],
+    sessions: &[SessionStats],
 ) -> String {
     let mut lines = vec![
         "git.actor report — AI agents commit code. Who's the actor?".to_string(),
@@ -2318,6 +2407,14 @@ fn format_report(
             "  Fixed, same rule for both:  {agent:.1}% of agent commits, {human:.1}% of human"
         ));
     }
+    if !sessions.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            "Sessions: {}, named by {} of {} agent commits. Latest:",
+            report.session_count, report.commits_with_session, report.agent_commits
+        ));
+        lines.extend(format_sessions(sessions));
+    }
     lines.extend([
         String::new(),
         "Run `git-actor export` for the labelled JSONL dataset.".to_string(),
@@ -2339,6 +2436,7 @@ fn days(seconds: i64) -> f64 {
 
 /// The HTML report: one offline file with the data inlined. Author names,
 /// emails, subjects and file paths are left out so it is safer to share.
+/// Session ids are in it: they are what the session table groups by.
 fn render_html(repo_name: &str, commits: &[Commit], fix_window: u32) -> Result<String, String> {
     let rows: Vec<serde_json::Value> = commits
         .iter()
@@ -2355,7 +2453,8 @@ fn render_html(repo_name: &str, commits: &[Commit], fix_window: u32) -> Result<S
                 c.deletions,
                 days_to_fix,
                 !c.survived,
-                model
+                model,
+                c.agent.as_ref().and(c.session.as_ref())
             ])
         })
         .collect();
@@ -2407,10 +2506,13 @@ fn cmd_report(
         return Ok(());
     }
     let (report, per_agent, per_model, per_reviewer) = build_report(&commits, fix_window);
+    let sessions = session_stats(&commits);
     if json {
+        let mut value = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        value["sessions"] = serde_json::to_value(&sessions).map_err(|e| e.to_string())?;
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
         );
     } else if commits.is_empty() {
         println!("No commits yet — nothing to attribute. Run `git-actor init`,");
@@ -2418,7 +2520,13 @@ fn cmd_report(
     } else {
         println!(
             "{}",
-            format_report(&report, &per_agent, &per_model, &per_reviewer)
+            format_report(
+                &report,
+                &per_agent,
+                &per_model,
+                &per_reviewer,
+                &session_stats(&commits),
+            )
         );
     }
     Ok(())
@@ -2684,7 +2792,13 @@ fn mcp_call_tool(
             let text = if commits.is_empty() {
                 "No commits yet — nothing to attribute.".to_string()
             } else {
-                format_report(&report, &per_agent, &per_model, &per_reviewer)
+                format_report(
+                    &report,
+                    &per_agent,
+                    &per_model,
+                    &per_reviewer,
+                    &session_stats(&commits),
+                )
             };
             Ok((
                 text,

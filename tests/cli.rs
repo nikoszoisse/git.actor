@@ -1010,6 +1010,7 @@ fn report_html_is_self_contained_and_anonymous() {
     assert_eq!(agents.len(), 3);
     assert_eq!(agents.iter().filter(|r| !r[4].is_null()).count(), 1);
     assert_eq!(agents.iter().filter(|r| r[5] == true).count(), 1);
+    assert!(agents.iter().all(|r| r[7] == "sess-1"));
 }
 
 #[test]
@@ -1248,4 +1249,37 @@ fn report_compares_agent_and_human_fix_rate() {
     assert!(out.status.success());
     let data = html_data(&std::fs::read_to_string(&file).unwrap());
     assert_eq!(data["window"], 21);
+}
+
+#[test]
+fn report_groups_by_session() {
+    let repo = temp_repo("sessions");
+    let msg = |subject: &str, agent: &str, session: &str| {
+        format!("{subject}\n\nAgent: {agent}\nModel: m\nSession: {session}")
+    };
+    commit_on(&repo, 1, "a.rs", &msg("A", "mate", "one"));
+    commit_on(&repo, 2, "b.rs", &msg("B", "mate", "two"));
+    commit_on(&repo, 3, "c.rs", &msg("C", "mate", "one"));
+    commit_on(&repo, 4, "d.rs", &msg("D", "cursor", "two"));
+    commit_on(&repo, 5, "e.rs", "Agent: mate"); // no session
+    commit_on(&repo, 6, "f.rs", "Human\n\nSession: stray");
+    commit_on(&repo, 7, "a.rs", "fix: a");
+
+    let path = repo.to_str().unwrap();
+    let out = actor(&["report", "--repo", path, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["session_count"], 3);
+    assert_eq!(v["commits_with_session"], 4);
+    let sessions = v["sessions"].as_array().unwrap();
+    let keys: Vec<_> = sessions
+        .iter()
+        .map(|s| format!("{}/{}", s["agent"].as_str().unwrap(), s["session"].as_str().unwrap()))
+        .collect();
+    assert_eq!(keys, ["cursor/two", "mate/one", "mate/two"]);
+    assert_eq!(sessions[1]["commits"], 2);
+    assert_eq!(sessions[1]["needs_fix"], 1);
+
+    let text = stdout(&actor(&["report", "--repo", path]));
+    assert!(text.contains("Sessions: 3, named by 4 of 5 agent commits."), "{text}");
+    assert!(text.contains("2026-01-03  mate  one: 2 commits, +10 / -0, 1 fixed, 0 reverted"), "{text}");
 }
