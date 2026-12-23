@@ -186,6 +186,13 @@ Run `git-actor export` for the labelled JSONL dataset.
 ```
 
 `--json` for machines, `--range origin/main..HEAD` for just a PR's worth.
+
+`git-actor report --html report.html` writes the same story as one
+self-contained page: commits per month, a breakdown by agent and model, and
+agent and human fix rates side by side. It counts fixes within 7, 14 or 30
+days, so old commits don't collect every later fix. It works offline and leaves
+out names, emails, commit subjects and file paths.
+
 There's also a GitHub Action template in
 [`.github/workflows/git-actor.yml`](.github/workflows/git-actor.yml) that
 posts this summary as a PR comment.
@@ -374,7 +381,8 @@ Known limits, stated plainly:
 - Merge commits are skipped in report/export.
 - The installed hook points at the `git-actor` binary by absolute path;
   re-run `init` if you move it (`doctor` will tell you).
-- No hosted service, no dashboard. Deliberately: the data is in your repo.
+- No hosted service. Deliberately: the data is in your repo, and
+  `report --html` is a local file.
 
 Ideas, issues, and "this already exists, it's called X" all welcome:
 **hello@git.actor** · https://git.actor
