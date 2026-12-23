@@ -40,6 +40,8 @@
 //!
 //! Identity can also come from the environment (what the hook uses):
 //!     GIT_ACTOR_AGENT, GIT_ACTOR_MODEL, GIT_ACTOR_SESSION, GIT_ACTOR_HUMAN
+//! When no session was given the hook also reads the id Claude Code, Codex
+//! and Copilot CLI export themselves; GIT_ACTOR_NO_SESSION=1 turns that off.
 
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -1286,7 +1288,7 @@ fn rules_section(agent_hint: &str) -> String {
          ```\n\
          Agent: {agent_hint}\n\
          Model: <the exact model you are running as>\n\
-         Session: <session id, if you know it>\n\
+         Session: <session id, only if you know it; the hook fills it in for Claude Code, Codex and Copilot CLI>\n\
          Human-Reviewer: <the human who asked for / reviewed this, if known>\n\
          ```\n\n\
          - If a prepare-commit-msg hook is installed it stamps automatically \
@@ -2022,6 +2024,41 @@ fn cmd_stamp(
     Ok(())
 }
 
+/// Session ids agents export to the shell commands they run. Looked up by
+/// the commit's own agent, since one agent can launch another and both
+/// variables are then set. Cursor exports none.
+const SESSION_ENV: &[(&str, &str)] = &[
+    ("claude-code", "CLAUDE_CODE_SESSION_ID"),
+    ("copilot", "COPILOT_AGENT_SESSION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+];
+
+/// The committing agent's session id, from its environment. Only used
+/// when nothing else named a session, and never for a commit being
+/// replayed (rebase, cherry-pick, amend of a stamped commit): that work
+/// belongs to an earlier session.
+fn session_from_agent_env(msg_file: &str, message: &str, ident: &Identity) -> Option<String> {
+    let agent = ident.agent.as_deref()?;
+    let (_, var) = SESSION_ENV
+        .iter()
+        .find(|(name, _)| agent_matches(name, agent))?;
+    if ident.session.is_some()
+        || env_var("GIT_ACTOR_NO_SESSION").is_some()
+        || parse_trailers(message).contains_key("Actor-Version")
+    {
+        return None;
+    }
+    let git_dir = Path::new(msg_file).parent()?;
+    let replaying = ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"]
+        .iter()
+        .any(|marker| git_dir.join(marker).exists());
+    if replaying {
+        return None;
+    }
+    env_var(var)
+        .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
 fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
     let message = std::fs::read_to_string(msg_file).map_err(|e| e.to_string())?;
 
@@ -2029,7 +2066,8 @@ fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
     // `stamp_commit` for exactly this commit. Apply it, then clear it
     // so it can never stamp a second commit by accident.
     if let Some((pending_path, pending)) = find_pending(msg_file) {
-        let ident = pending.identity();
+        let mut ident = pending.identity();
+        ident.session = session_from_agent_env(msg_file, &message, &ident).or(ident.session);
         std::fs::write(msg_file, stamp_message(&message, &ident))
             .map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&pending_path);
@@ -2047,7 +2085,8 @@ fn cmd_stamp_hook(msg_file: &str) -> Result<(), String> {
         return Ok(());
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let ident = resolve_identity(None, None, None, None, &message, &cwd);
+    let mut ident = resolve_identity(None, None, None, None, &message, &cwd);
+    ident.session = session_from_agent_env(msg_file, &message, &ident).or(ident.session);
     std::fs::write(msg_file, stamp_message(&message, &ident)).map_err(|e| e.to_string())
 }
 
@@ -2412,7 +2451,7 @@ fn mcp_tools() -> serde_json::Value {
                 "properties": {
                     "agent": {"type": "string"},
                     "model": {"type": "string", "description": "The exact model you are running as"},
-                    "session": {"type": "string", "description": "Session/conversation id (match the Session trailer / stamp_commit)"},
+                    "session": {"type": "string", "description": "Session/conversation id, matching the Session trailer. In a shell: $CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID or $COPILOT_AGENT_SESSION_ID"},
                     "prompt_summary": {"type": "string", "description": "One or two sentences: what was asked, what you did"},
                     "files_touched": {"type": "array", "items": {"type": "string"}}
                 },

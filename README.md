@@ -77,6 +77,22 @@ No agents detected? It still works: set `GIT_ACTOR_AGENT` /
 `GIT_ACTOR_MODEL` / `GIT_ACTOR_SESSION` / `GIT_ACTOR_HUMAN` in your agent's
 environment, or let `Co-Authored-By:` trailers speak for themselves.
 
+### Sessions
+
+Some agents tell the commands they run which session they belong to, so the
+hook fills in the `Session:` trailer by itself:
+
+| Agent | Read from |
+|---|---|
+| Claude Code | `CLAUDE_CODE_SESSION_ID` |
+| Copilot CLI | `COPILOT_AGENT_SESSION_ID` |
+| Codex | `CODEX_THREAD_ID` |
+| Cursor, others | not exported; use `GIT_ACTOR_SESSION` or MCP |
+
+A session given explicitly still wins, and rebased or cherry-picked commits
+are left as they were. Set `GIT_ACTOR_NO_SESSION=1` to keep session ids out
+of your history.
+
 ### How the model is identified (and how much to trust it)
 
 IDEs don't tell git which model wrote a commit, so git-actor resolves it
