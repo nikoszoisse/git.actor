@@ -529,14 +529,16 @@ struct CoAuthor {
 }
 
 /// Known agent co-author identities: (name/email needles, agent).
-/// Matched case-insensitively against the whole trailer value.
+/// Matched case-insensitively against the whole trailer value. Domains
+/// people also have addresses at (github.com, google.com, openai.com) must
+/// not be needles: they would turn human co-authors into agents.
 const COAUTHOR_PATTERNS: &[(&[&str], &str)] = &[
-    (&["claude", "anthropic.com"], "claude-code"),
+    (&["claude", "noreply@anthropic.com"], "claude-code"),
     (&["cursor", "cursor.com"], "cursor"),
-    (&["copilot", "github.com"], "copilot"),
+    (&["copilot"], "copilot"),
     (&["aider"], "aider"),
-    (&["codex", "openai.com"], "codex"),
-    (&["gemini", "google.com"], "gemini"),
+    (&["codex", "noreply@openai.com"], "codex"),
+    (&["gemini"], "gemini"),
     (&["devin", "cognition"], "devin"),
     (&["windsurf", "codeium"], "windsurf"),
     (&["cline"], "cline"),

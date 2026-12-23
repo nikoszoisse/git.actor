@@ -1283,3 +1283,28 @@ fn report_groups_by_session() {
     assert!(text.contains("Sessions: 3, named by 4 of 5 agent commits."), "{text}");
     assert!(text.contains("2026-01-03  mate  one: 2 commits, +10 / -0, 1 fixed, 0 reverted"), "{text}");
 }
+
+#[test]
+fn human_coauthors_are_not_agents() {
+    let repo = temp_repo("human-coauthors");
+    for (file, coauthor) in [
+        ("a.txt", "Maria <123+maria@users.noreply.github.com>"),
+        ("b.txt", "Jane <jane@google.com>"),
+        ("c.txt", "Sam <sam@openai.com>"),
+        ("d.txt", "Ana <ana@anthropic.com>"),
+        ("e.txt", "Copilot <175728472+Copilot@users.noreply.github.com>"),
+        ("f.txt", "Codex <noreply@openai.com>"),
+        ("g.txt", "gemini-code-assist[bot] <1+gemini-code-assist[bot]@users.noreply.github.com>"),
+        ("h.txt", "Claude <noreply@anthropic.com>"),
+    ] {
+        commit_file(&repo, file, file, &format!("{file}\n\nCo-authored-by: {coauthor}"));
+    }
+    let agents: Vec<_> = export_rows(&repo, &[])
+        .iter()
+        .map(|r| r["agent"].as_str().unwrap_or("human").to_string())
+        .collect();
+    assert_eq!(
+        agents,
+        ["human", "human", "human", "human", "copilot", "codex", "gemini", "claude-code"]
+    );
+}

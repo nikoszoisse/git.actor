@@ -28,6 +28,11 @@ All notable changes to git-actor. Format follows
   `needs_fix`. `fixup_commits` lists the fixes inside the window. Use
   `--fix-window 0` for the old labels.
 
+### Fixed
+- Human co-authors with a `github.com`, `google.com`, `openai.com` or
+  `anthropic.com` address are no longer counted as agents. That includes
+  every `@users.noreply.github.com` address, which counted as Copilot.
+
 ## [0.3.0] — agents introduce themselves (MCP)
 
 ### Added
