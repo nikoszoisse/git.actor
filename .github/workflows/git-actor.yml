@@ -44,3 +44,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: gh pr comment "$PR_NUMBER" --body-file comment.md
+
+      # Uncomment to fail PRs whose agent commits don't say who wrote them.
+      # - name: Check agent identity
+      #   env:
+      #     BASE_REF: ${{ github.base_ref }}
+      #   run: git-actor check --range "origin/$BASE_REF..HEAD" --require model,session

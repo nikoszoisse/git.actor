@@ -1283,3 +1283,111 @@ fn report_groups_by_session() {
     assert!(text.contains("Sessions: 3, named by 4 of 5 agent commits."), "{text}");
     assert!(text.contains("2026-01-03  mate  one: 2 commits, +10 / -0, 1 fixed, 0 reverted"), "{text}");
 }
+
+#[test]
+fn human_coauthors_are_not_agents() {
+    let repo = temp_repo("human-coauthors");
+    for (file, coauthor) in [
+        ("a.txt", "Maria <123+maria@users.noreply.github.com>"),
+        ("b.txt", "Jane <jane@google.com>"),
+        ("c.txt", "Sam <sam@openai.com>"),
+        ("d.txt", "Ana <ana@anthropic.com>"),
+        ("e.txt", "Copilot <175728472+Copilot@users.noreply.github.com>"),
+        ("f.txt", "Codex <noreply@openai.com>"),
+        ("g.txt", "gemini-code-assist[bot] <1+gemini-code-assist[bot]@users.noreply.github.com>"),
+        ("h.txt", "Claude <noreply@anthropic.com>"),
+    ] {
+        commit_file(&repo, file, file, &format!("{file}\n\nCo-authored-by: {coauthor}"));
+    }
+    let agents: Vec<_> = export_rows(&repo, &[])
+        .iter()
+        .map(|r| r["agent"].as_str().unwrap_or("human").to_string())
+        .collect();
+    assert_eq!(
+        agents,
+        ["human", "human", "human", "human", "copilot", "codex", "gemini", "claude-code"]
+    );
+}
+
+fn check(repo: &Path, range: &str, extra: &[&str]) -> (bool, String, String) {
+    let mut args = vec!["check", "--repo", repo.to_str().unwrap(), "--range", range];
+    args.extend(extra);
+    let out = actor(&args);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), stdout(&out), err)
+}
+
+#[test]
+fn check_fails_only_on_unidentified_agent_commits() {
+    let repo = temp_repo("check");
+    commit_file(&repo, "a.txt", "a", CLAUDE_MESSAGE); // before the range
+    git(&repo, &["tag", "base"]);
+    commit_file(&repo, "b.txt", "b", "Human work");
+    commit_file(&repo, "c.txt", "c", &stamped("Full", "mate", "claude-x"));
+    let (ok, text, _) = check(&repo, "base..HEAD", &[]);
+    assert!(ok, "{text}");
+    assert!(text.contains("1 agent commit, 1 without an agent trailer"), "{text}");
+
+    commit_file(
+        &repo,
+        "d.txt",
+        "d",
+        "Partial \u{1b}[31mred\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>",
+    );
+    let (ok, text, err) = check(&repo, "base..HEAD", &[]);
+    assert!(!ok);
+    assert!(text.contains("claude-code, missing: Session, Human-Reviewer"), "{text}");
+    assert!(!text.contains("Full"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert!(err.contains("1 of 2 agent commits lack required identity"), "{err}");
+    assert!(check(&repo, "base..HEAD", &["--require", "model"]).0);
+
+    let (ok, text, _) = check(&repo, "base..HEAD", &["--json", "--require", "model,session"]);
+    assert!(!ok);
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["passed"], false);
+    assert_eq!(v["agent_commits"], 2);
+    assert_eq!(v["untagged_commits"], 1);
+    assert_eq!(v["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(v["failures"][0]["missing"], serde_json::json!(["Session"]));
+
+    // Nothing in range is a pass.
+    assert!(check(&repo, "HEAD..HEAD", &[]).0);
+}
+
+#[test]
+fn check_does_not_pass_on_a_range_it_cannot_read() {
+    let repo = temp_repo("check-range");
+    commit_file(&repo, "a.txt", "a", "init");
+    git(&repo, &["switch", "-q", "-c", "work"]);
+    commit_file(&repo, "b.txt", "b", CLAUDE_MESSAGE);
+
+    // What actions/checkout gives by default: one commit, no base branch.
+    let clone = fake_home("shallow").join("clone");
+    let url = format!("file://{}", repo.display());
+    git(&repo, &["clone", "-q", "--depth", "1", "-b", "work", &url, clone.to_str().unwrap()]);
+    for range in ["origin/main..HEAD", "nope", "--all"] {
+        let range = format!("--range={range}");
+        let out = actor(&["check", "--repo", clone.to_str().unwrap(), &range]);
+        assert!(!out.status.success(), "{range}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("fetch-depth: 0"), "{err}");
+    }
+}
+
+#[test]
+fn check_advice_works_with_the_hook_installed() {
+    let repo = hooked_repo("check-advice");
+    git(&repo, &["tag", "base"]);
+    let msg = "Work\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>";
+    claude_commit(&repo, "sess-a", "a.txt", msg, &[]);
+    let (ok, text, _) = check(&repo, "base..HEAD", &[]);
+    assert!(!ok);
+    assert!(text.contains("missing: Human-Reviewer"), "{text}");
+
+    let trailer = "Human-Reviewer: nikos";
+    git_as_claude(&repo, "sess-b", &["commit", "-q", "--amend", "--no-edit", "--trailer", trailer], &[]);
+    let (ok, text, _) = check(&repo, "base..HEAD", &[]);
+    assert!(ok, "{text}");
+    assert!(message(&repo, "HEAD").contains("Session: sess-a"));
+}

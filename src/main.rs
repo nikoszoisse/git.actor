@@ -207,6 +207,24 @@ enum Cmd {
         #[arg(long, value_name = "DAYS", default_value_t = DEFAULT_FIX_WINDOW)]
         fix_window: u32,
     },
+    /// CI gate: fail if an agent commit does not say who wrote it
+    Check {
+        #[arg(long, default_value = ".")]
+        repo: String,
+        /// Git rev range, e.g. origin/main..HEAD
+        #[arg(long)]
+        range: String,
+        /// Trailers every agent commit must have
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            default_value = "model,session,reviewer"
+        )]
+        require: Vec<Field>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Labelled JSONL dataset, one row per commit
     Export {
         #[arg(long, default_value = ".")]
@@ -529,14 +547,16 @@ struct CoAuthor {
 }
 
 /// Known agent co-author identities: (name/email needles, agent).
-/// Matched case-insensitively against the whole trailer value.
+/// Matched case-insensitively against the whole trailer value. Domains
+/// people also have addresses at (github.com, google.com, openai.com) must
+/// not be needles: they would turn human co-authors into agents.
 const COAUTHOR_PATTERNS: &[(&[&str], &str)] = &[
-    (&["claude", "anthropic.com"], "claude-code"),
+    (&["claude", "noreply@anthropic.com"], "claude-code"),
     (&["cursor", "cursor.com"], "cursor"),
-    (&["copilot", "github.com"], "copilot"),
+    (&["copilot"], "copilot"),
     (&["aider"], "aider"),
-    (&["codex", "openai.com"], "codex"),
-    (&["gemini", "google.com"], "gemini"),
+    (&["codex", "noreply@openai.com"], "codex"),
+    (&["gemini"], "gemini"),
     (&["devin", "cognition"], "devin"),
     (&["windsurf", "codeium"], "windsurf"),
     (&["cline"], "cline"),
@@ -2573,6 +2593,119 @@ struct ExportRow<'a> {
     label: &'a str,
 }
 
+/// A piece of identity `check` can require.
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Field {
+    Model,
+    Session,
+    Reviewer,
+}
+
+impl Field {
+    fn trailer(self) -> &'static str {
+        match self {
+            Field::Model => "Model",
+            Field::Session => "Session",
+            Field::Reviewer => "Human-Reviewer",
+        }
+    }
+
+    fn missing_from(self, c: &Commit) -> bool {
+        let value = match self {
+            Field::Model => &c.model,
+            Field::Session => &c.session,
+            Field::Reviewer => &c.reviewer,
+        };
+        value.as_deref().is_none_or(|v| v.trim().is_empty())
+    }
+}
+
+/// Fail when an agent commit in `range` lacks required identity. Commits
+/// with no agent trailer cannot be told apart from human ones, so they are
+/// counted and reported, never failed.
+fn cmd_check(repo: &str, range: &str, require: &[Field], json: bool) -> Result<(), String> {
+    repo_root(repo)?;
+    // `load_commits` treats an unknown revision as an empty repo. A gate
+    // must not pass because CI fetched too little history.
+    if range.starts_with('-') || git(repo, &["rev-list", "--max-count=1", range, "--"]).is_err() {
+        return Err(format!(
+            "cannot read the range '{range}'. In CI, fetch the full history \
+             first (actions/checkout: fetch-depth: 0)."
+        ));
+    }
+    let commits = load_commits(repo, Some(range), DEFAULT_FIX_WINDOW)?;
+    let agent: Vec<&Commit> = commits.iter().filter(|c| c.is_agent_commit).collect();
+    let failures: Vec<(&Commit, Vec<&str>)> = agent
+        .iter()
+        .map(|c| {
+            let missing = require
+                .iter()
+                .filter(|f| f.missing_from(c))
+                .map(|f| f.trailer())
+                .collect::<Vec<_>>();
+            (*c, missing)
+        })
+        .filter(|(_, missing)| !missing.is_empty())
+        .collect();
+    let untagged = commits.len() - agent.len();
+
+    if json {
+        let value = serde_json::json!({
+            "range": range,
+            "required": require.iter().map(|f| f.trailer()).collect::<Vec<_>>(),
+            "passed": failures.is_empty(),
+            "agent_commits": agent.len(),
+            "untagged_commits": untagged,
+            "failures": failures.iter().map(|(c, missing)| serde_json::json!({
+                "sha": c.sha,
+                "subject": c.subject,
+                "agent": c.agent,
+                "missing": missing,
+            })).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "git.actor check {range}: {} agent commit{}, {untagged} without an agent trailer (not checked)",
+            agent.len(),
+            if agent.len() == 1 { "" } else { "s" },
+        );
+        for (c, missing) in &failures {
+            // Subjects are untrusted: keep escape codes out of CI logs.
+            let subject: String = c.subject.chars().filter(|ch| !ch.is_control()).collect();
+            println!(
+                "  {}  {subject}\n    {}, missing: {}",
+                &c.sha[..c.sha.len().min(9)],
+                c.agent.as_deref().unwrap_or_default(),
+                missing.join(", ")
+            );
+        }
+        if failures.is_empty() {
+            println!("Every agent commit names what is required.");
+        } else {
+            println!(
+                "\nAdd what is missing to the latest commit with, for example:\n  \
+                 git commit --amend --no-edit --trailer \"{}: ...\"\n\
+                 For older commits use `git rebase -i`. Install the hook \
+                 (`git-actor init`) so new commits are stamped.",
+                failures[0].1[0]
+            );
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {} agent commits lack required identity",
+            failures.len(),
+            agent.len()
+        ))
+    }
+}
+
 fn cmd_export(
     repo: &str,
     range: Option<&str>,
@@ -2966,6 +3099,12 @@ fn run() -> Result<(), String> {
             output,
             fix_window,
         } => cmd_export(&repo, range.as_deref(), output.as_deref(), fix_window),
+        Cmd::Check {
+            repo,
+            range,
+            require,
+            json,
+        } => cmd_check(&repo, &range, &require, json),
         Cmd::StampHook { msg_file } => cmd_stamp_hook(&msg_file),
     }
 }

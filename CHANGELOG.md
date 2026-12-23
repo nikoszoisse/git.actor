@@ -17,6 +17,9 @@ All notable changes to git-actor. Format follows
 
 - `report` groups agent commits by session: the latest five in the terminal,
   the latest 20 in the HTML page and all of them in `--json`.
+- `git-actor check --range <range>` fails when an agent commit does not name
+  its model, session and human reviewer. `--require` picks the fields. It
+  also fails when the range cannot be read, for example in a shallow clone.
 - `--fix-window DAYS` on `report` and `export`.
 - `export` rows carry `days_to_first_fix` and `settled`. `report` shows how
   many positives may still change, and the agent and human fix rates by the
@@ -27,6 +30,15 @@ All notable changes to git-actor. Format follows
   commit counted, so nearly every old commit on a busy file was labelled
   `needs_fix`. `fixup_commits` lists the fixes inside the window. Use
   `--fix-window 0` for the old labels.
+
+### Fixed
+- **Security: the PR report workflow (`git-actor.yml`) ran parts of commit
+  messages as shell commands.** If you copied it, replace your copy;
+  upgrading the binary does not change it. The posted comment also contains
+  the report now.
+- Human co-authors with a `github.com`, `google.com`, `openai.com` or
+  `anthropic.com` address are no longer counted as agents. That includes
+  every `@users.noreply.github.com` address, which counted as Copilot.
 
 ## [0.3.0] — agents introduce themselves (MCP)
 
