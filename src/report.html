@@ -13,7 +13,7 @@ select{font:inherit;padding:5px 8px;border:1px solid var(--grid);border-radius:6
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:16px;margin-top:12px;min-width:0}
 .tiles .card{margin:0}.val{font-size:28px;font-weight:600}.legend{display:flex;gap:16px;font-size:13px;margin:8px 0}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
 svg{display:block;width:100%}svg text{fill:var(--ink2);font-size:12px}.hit:hover,.hit:focus{fill:var(--ink);fill-opacity:.06;outline:none}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}th,td{text-align:right;padding:6px 8px;border-top:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}th{color:var(--ink2);font-weight:500;border:0}th:first-child,td:first-child,#models th:nth-child(2),#models td:nth-child(2){text-align:left}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}th,td{text-align:right;padding:6px 8px;border-top:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}th{color:var(--ink2);font-weight:500;border:0}th:first-child,td:first-child,#models th:nth-child(2),#models td:nth-child(2),#sessions th:nth-child(-n+3),#sessions td:nth-child(-n+3){text-align:left}
 .bar{display:block;height:12px;background:var(--agent);border-radius:0 4px 4px 0;min-width:2px}td.b{width:35%;min-width:90px}
 summary{cursor:pointer;font-size:13px;color:var(--ink2);margin-top:10px}
 #tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--grid);border-radius:6px;padding:8px 10px;font-size:13px;white-space:pre;box-shadow:0 2px 10px #0002;display:none}
@@ -26,12 +26,13 @@ summary{cursor:pointer;font-size:13px;color:var(--ink2);margin-top:10px}
 <div class="legend"><span><i style="background:var(--agent)"></i>Agent</span><span><i style="background:var(--human)"></i>Human</span></div><div id="chart"></div>
 <details><summary>Show as table</summary><div class="scroll"><table id="months"></table></div></details></section>
 <section class="card"><h2>By model</h2><p class="sub">Agent commits, by agent and model</p><div class="scroll"><table id="models"></table></div></section>
+<section class="card"><h2>By session</h2><p class="sub" id="sessnote"></p><div class="scroll"><table id="sessions"></table></div></section>
 <section class="card"><h2>How to read the fix rate</h2><p class="sub" id="note"></p></section>
 </main><div id="tip"></div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const D=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),n=x=>x.toLocaleString('en');
-// row: [epoch seconds, agent or null, insertions, deletions, days to first fix or null, reverted, model]
+// row: [epoch seconds, agent or null, insertions, deletions, days to first fix or null, reverted, model, session or null]
 const last=Math.max(...D.rows.map(r=>r[0])),pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'n/a';
 const el=(t,txt,c)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(c)e.className=c;return e};
 const month=s=>new Date(s*1000).toISOString().slice(0,7);
@@ -46,6 +47,10 @@ function draw(){
  table($('months'),['Month','Agent','Human','Agent share'],M.map(([k,[a,h]])=>[k,n(a),n(h),pct(a,a+h)]));chart(M);
  const g=new Map;A.forEach(r=>{const k=r[1]+'\n'+r[6];g.has(k)?g.get(k).push(r):g.set(k,[r])});const G=[...g].sort((a,b)=>b[1].length-a[1].length),mx=G[0]?.[1].length;
  table($('models'),['Agent','Model','','Commits','Lines added','Lines removed','Fixed within '+w+'d'],G.map(([k,v])=>{const f=fix(v,w),td=el('td',null,'b'),b=el('span',null,'bar');b.style.width=100*v.length/mx+'%';td.append(b);return[...k.split('\n'),td,n(v.length),n(sum(v,2)),n(sum(v,3)),f.n<20?'too few':pct(f.k,f.n)]}));
+ const s=new Map;A.forEach(r=>{if(!r[7])return;const k=r[1]+'\n'+r[7];s.has(k)?s.get(k).push(r):s.set(k,[r])});
+ const end=v=>Math.max(...v.map(r=>r[0])),S=[...s].sort((a,b)=>end(b[1])-end(a[1])),named=A.filter(r=>r[7]).length,top=S.slice(0,20);
+ $('sessnote').textContent=S.length?n(S.length)+' sessions, named by '+n(named)+' of '+n(A.length)+' agent commits. '+(S.length>20?'Latest 20 shown. ':'Latest first. ')+'Recent sessions can still pick up fixes.':'No agent commit in this period names its session. The hook records it for new commits by Claude Code, Codex and Copilot CLI.';
+ table($('sessions'),S.length?['Session','Agent','Model','Last commit','Commits','Lines','Fixed within '+w+'d','Reverted']:[],top.map(([k,v])=>{const id=k.slice(k.indexOf('\n')+1),td=el('td',id.length>16?id.slice(0,8)+'…'+id.slice(-4):id);td.title=id;return[td,v[0][1],[...new Set(v.map(r=>r[6]))].join(', '),new Date(end(v)*1000).toISOString().slice(0,10),n(v.length),'+'+n(sum(v,2))+' / −'+n(sum(v,3)),n(v.filter(r=>r[4]!=null&&r[4]<=w).length)+' of '+n(v.length),n(v.filter(r=>r[5]).length)]}));
  $('note').textContent='A commit counts as fixed when a later commit with a fix-style subject touches one of the same files within '+w+' days. It is a proxy: the later fix may be unrelated. Commits newer than the window are left out, and larger commits are more likely to match. Agent commits here touch a median of '+D.files[0]+' files, human commits '+D.files[1]+', so the two rates are not a like-for-like quality score. Agent commits are recognised by their trailers, so untagged agent work counts as human.';
 }
 function chart(M){

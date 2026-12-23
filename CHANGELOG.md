@@ -15,6 +15,8 @@ All notable changes to git-actor. Format follows
   cherry-picked and already stamped commits keep what they had.
   `GIT_ACTOR_NO_SESSION=1` turns it off.
 
+- `report` groups agent commits by session: the latest five in the terminal,
+  the latest 20 in the HTML page and all of them in `--json`.
 - `--fix-window DAYS` on `report` and `export`.
 - `export` rows carry `days_to_first_fix` and `settled`. `report` shows how
   many positives may still change, and the agent and human fix rates by the

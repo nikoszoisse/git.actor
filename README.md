@@ -205,8 +205,11 @@ Run `git-actor export` for the labelled JSONL dataset.
 `--json` for machines, `--range origin/main..HEAD` for just a PR's worth.
 
 `git-actor report --html report.html` writes the same story as one
-self-contained page: commits per month, a breakdown by agent and model, and
-agent and human fix rates side by side. It works offline and leaves out names, emails, commit subjects and file paths.
+self-contained page: commits per month, breakdowns by agent, model and
+session, and agent and human fix rates side by side. It works offline and leaves out names, emails, commit subjects and file paths. Session ids are included.
+
+When commits name their session, the report also lists the latest sessions
+with their commits, lines, fixes and reverts. `--json` has all of them.
 
 There's also a GitHub Action template in
 [`.github/workflows/git-actor.yml`](.github/workflows/git-actor.yml) that
@@ -321,6 +324,15 @@ not a solved one.
 ## How to actually use the data
 
 The point isn't the trailers. It's the decisions they let you make.
+
+| You are | Question it helps with |
+|---|---|
+| Developer | Which of my agent sessions left code that later needed a fix? |
+| Team lead | Which files and models need closer review? |
+| CTO | How much do agents write, and does it hold up next to human work? |
+| Running agents at scale | Which model gets which work, based on this codebase? |
+
+It measures commits, not people. Don't use it to rank developers.
 
 **1. Baseline (day one).** `git-actor init`, then `git-actor report`.
 You now know what share of the repo agents wrote, per agent and model,
