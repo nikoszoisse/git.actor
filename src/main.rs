@@ -52,6 +52,11 @@ use std::process::{Command, ExitCode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Days a later fix commit still counts against an earlier commit.
+/// Without a limit nearly every old commit on a busy file ends up fixed.
+const DEFAULT_FIX_WINDOW: u32 = 14;
+const DAY: i64 = 86_400;
+
 /// Trailer keys, in the order written.
 const TRAILER_KEYS: [&str; 6] = [
     "Agent",
@@ -198,6 +203,9 @@ enum Cmd {
         /// Write the report as one self-contained HTML file
         #[arg(long, value_name = "FILE", conflicts_with = "json")]
         html: Option<String>,
+        /// Days a later fix commit counts against a commit (0 = no limit)
+        #[arg(long, value_name = "DAYS", default_value_t = DEFAULT_FIX_WINDOW)]
+        fix_window: u32,
     },
     /// Labelled JSONL dataset, one row per commit
     Export {
@@ -209,6 +217,9 @@ enum Cmd {
         /// Write to file (default stdout)
         #[arg(short, long)]
         output: Option<String>,
+        /// Days a later fix commit counts against a commit (0 = no limit)
+        #[arg(long, value_name = "DAYS", default_value_t = DEFAULT_FIX_WINDOW)]
+        fix_window: u32,
     },
     /// Internal: invoked by the installed prepare-commit-msg hook.
     #[command(hide = true)]
@@ -734,7 +745,13 @@ struct Commit {
     deletions: u64,
     reverted_by: Option<String>,
     is_revert: bool,
+    /// Fix commits that landed within the fix window.
     fixup_commits: Vec<String>,
+    /// Seconds to the first later fix, however long it took.
+    first_fix: Option<i64>,
+    /// The outcome can no longer change: reverted, fixed, or older than
+    /// the fix window.
+    settled: bool,
     survived: bool,
     label: String,
 }
@@ -771,7 +788,11 @@ fn repo_root(repo: &str) -> Result<PathBuf, String> {
 /// Commits oldest-first, trailers parsed, outcome signals attached.
 /// Attribution falls back to Co-Authored-By inference (backfill) so
 /// history written before git-actor was installed still counts.
-fn load_commits(repo: &str, rev_range: Option<&str>) -> Result<Vec<Commit>, String> {
+fn load_commits(
+    repo: &str,
+    rev_range: Option<&str>,
+    fix_window: u32,
+) -> Result<Vec<Commit>, String> {
     let mut args = vec![
         "log",
         "--reverse",
@@ -850,13 +871,15 @@ fn load_commits(repo: &str, rev_range: Option<&str>) -> Result<Vec<Commit>, Stri
             reverted_by: None,
             is_revert: false,
             fixup_commits: Vec::new(),
+            first_fix: None,
+            settled: false,
             survived: true,
             label: String::new(),
         });
     }
 
     attach_file_stats(repo, &mut commits, rev_range)?;
-    attach_outcomes(&mut commits);
+    attach_outcomes(&mut commits, fix_window);
     Ok(commits)
 }
 
@@ -937,9 +960,13 @@ fn is_fix_subject(subject: &str) -> bool {
 
 /// Label each commit by what happened to it afterwards:
 /// reverted / fixup (heuristic) / survived, and the retraining label —
-/// "negative" if reverted, "needs_fix" if a fixup followed, "positive" if
-/// an agent commit survived clean, "human" for unstamped commits.
-fn attach_outcomes(commits: &mut [Commit]) {
+/// "negative" if reverted, "needs_fix" if a fixup followed within
+/// `fix_window` days (0 = no limit), "positive" if an agent commit survived
+/// clean, "human" for unstamped commits. Age is measured against the newest
+/// commit loaded, so the same history always gives the same labels.
+fn attach_outcomes(commits: &mut [Commit], fix_window: u32) {
+    let window = i64::from(fix_window) * DAY;
+    let newest = commits.iter().map(|c| c.timestamp).max().unwrap_or(0);
     for i in 0..commits.len() {
         if let Some(target) = revert_target(&commits[i].message.clone()) {
             commits[i].is_revert = true;
@@ -960,20 +987,32 @@ fn attach_outcomes(commits: &mut [Commit]) {
             continue;
         }
         let files = commits[i].files.clone();
+        let written = commits[i].timestamp;
         let mut fixups = Vec::new();
+        let mut first_fix: Option<i64> = None;
         for later in &commits[i + 1..] {
             if later.is_revert {
                 continue;
             }
             if is_fix_subject(&later.subject) && later.files.iter().any(|f| files.contains(f)) {
-                fixups.push(later.sha.clone());
+                let gap = later.timestamp - written;
+                if gap >= 0 {
+                    first_fix = Some(first_fix.map_or(gap, |first| first.min(gap)));
+                }
+                if fix_window == 0 || (0..=window).contains(&gap) {
+                    fixups.push(later.sha.clone());
+                }
             }
         }
         commits[i].fixup_commits = fixups;
+        commits[i].first_fix = first_fix;
     }
 
     for c in commits.iter_mut() {
         c.survived = c.reverted_by.is_none();
+        c.settled = !c.survived
+            || !c.fixup_commits.is_empty()
+            || (fix_window > 0 && newest - c.timestamp >= window);
         c.label = if !c.is_agent_commit {
             "human"
         } else if !c.survived {
@@ -1598,7 +1637,7 @@ fn cmd_init(
     let root = repo_root(repo)?;
     let detected = detect_agents(home_dir().as_deref(), &root);
     // Read history up front for the backfill report.
-    let commits = load_commits(repo, None)?;
+    let commits = load_commits(repo, None, DEFAULT_FIX_WINDOW)?;
 
     println!("git.actor init — AI agents commit code. Who's the actor?");
     println!();
@@ -1726,7 +1765,7 @@ fn cmd_init(
         println!("No commits yet — your first agent commit will be stamped");
         println!("automatically. Run `git-actor report` any time.");
     } else {
-        let (report, per_agent, per_model, per_reviewer) = build_report(&commits);
+        let (report, per_agent, per_model, per_reviewer) = build_report(&commits, DEFAULT_FIX_WINDOW);
         println!(
             "{}",
             format_report(&report, &per_agent, &per_model, &per_reviewer)
@@ -1910,12 +1949,12 @@ fn cmd_doctor(repo: &str) -> Result<(), String> {
     }
 
     // History.
-    match load_commits(repo, None) {
+    match load_commits(repo, None, DEFAULT_FIX_WINDOW) {
         Ok(commits) if commits.is_empty() => {
             warn("no commits yet".to_string(), "make a commit; agent commits stamp automatically")
         }
         Ok(commits) => {
-            let (report, ..) = build_report(&commits);
+            let (report, ..) = build_report(&commits, DEFAULT_FIX_WINDOW);
             ok(format!(
                 "history: {} commits, {:.1}% agent-written ({} inferred from Co-Authored-By)",
                 report.total_commits, report.agent_percent, report.inferred_commits
@@ -2118,6 +2157,7 @@ struct Report {
     agent_insertions: u64,
     agent_deletions: u64,
     outcomes: Outcomes,
+    fix_rate: FixRate,
 }
 
 #[derive(Serialize)]
@@ -2125,6 +2165,35 @@ struct Outcomes {
     positive: usize,
     needs_fix: usize,
     negative: usize,
+    /// Positive so far, but newer than the fix window.
+    unsettled: usize,
+}
+
+/// Share of commits fixed within the window, agent and human by the same
+/// rule. Commits newer than the window are left out: a fix may still come.
+#[derive(Serialize)]
+struct FixRate {
+    window_days: u32,
+    agent_percent: Option<f64>,
+    human_percent: Option<f64>,
+}
+
+fn fix_rate(commits: &[Commit], fix_window: u32) -> FixRate {
+    let window = i64::from(fix_window) * DAY;
+    let newest = commits.iter().map(|c| c.timestamp).max().unwrap_or(0);
+    let percent = |agent: bool| {
+        let old: Vec<&Commit> = commits
+            .iter()
+            .filter(|c| c.is_agent_commit == agent && newest - c.timestamp >= window)
+            .collect();
+        let fixed = old.iter().filter(|c| !c.fixup_commits.is_empty()).count();
+        (!old.is_empty()).then(|| (1000.0 * fixed as f64 / old.len() as f64).round() / 10.0)
+    };
+    FixRate {
+        window_days: fix_window,
+        agent_percent: percent(true),
+        human_percent: percent(false),
+    }
 }
 
 fn to_map(counts: &[(String, usize)]) -> serde_json::Map<String, serde_json::Value> {
@@ -2136,6 +2205,7 @@ fn to_map(counts: &[(String, usize)]) -> serde_json::Map<String, serde_json::Val
 
 fn build_report(
     commits: &[Commit],
+    fix_window: u32,
 ) -> (
     Report,
     Vec<(String, usize)>,
@@ -2172,7 +2242,12 @@ fn build_report(
             positive: label_count("positive"),
             needs_fix: label_count("needs_fix"),
             negative: label_count("negative"),
+            unsettled: agent
+                .iter()
+                .filter(|c| c.label == "positive" && !c.settled)
+                .count(),
         },
+        fix_rate: fix_rate(commits, fix_window),
     };
     (report, per_agent, per_model, per_reviewer)
 }
@@ -2229,6 +2304,21 @@ fn format_report(
         format!("  survived clean (positive):  {}", o.positive),
         format!("  needed a fix (needs_fix):   {}", o.needs_fix),
         format!("  reverted (negative):        {}", o.negative),
+    ]);
+    let rate = &report.fix_rate;
+    if rate.window_days > 0 {
+        let mut line = format!("  A fix counts for {} days.", rate.window_days);
+        if o.unsettled > 0 {
+            line += &format!(" {} positive may still change.", o.unsettled);
+        }
+        lines.push(line);
+    }
+    if let (Some(agent), Some(human)) = (rate.agent_percent, rate.human_percent) {
+        lines.push(format!(
+            "  Fixed, same rule for both:  {agent:.1}% of agent commits, {human:.1}% of human"
+        ));
+    }
+    lines.extend([
         String::new(),
         "Run `git-actor export` for the labelled JSONL dataset.".to_string(),
     ]);
@@ -2242,24 +2332,18 @@ fn median(mut values: Vec<usize>) -> usize {
     values.get(values.len() / 2).copied().unwrap_or(0)
 }
 
+/// Seconds as days, to three decimals.
+fn days(seconds: i64) -> f64 {
+    (seconds as f64 / 86.4).round() / 1000.0
+}
+
 /// The HTML report: one offline file with the data inlined. Author names,
 /// emails, subjects and file paths are left out so it is safer to share.
-fn render_html(repo_name: &str, commits: &[Commit]) -> Result<String, String> {
-    let when: HashMap<&str, i64> = commits
-        .iter()
-        .map(|c| (c.sha.as_str(), c.timestamp))
-        .collect();
+fn render_html(repo_name: &str, commits: &[Commit], fix_window: u32) -> Result<String, String> {
     let rows: Vec<serde_json::Value> = commits
         .iter()
         .map(|c| {
-            let days_to_fix = c
-                .fixup_commits
-                .iter()
-                .filter_map(|sha| when.get(sha.as_str()))
-                .map(|fixed| fixed - c.timestamp)
-                .filter(|gap| *gap >= 0)
-                .min()
-                .map(|gap| (gap as f64 / 86.4).round() / 1000.0);
+            let days_to_fix = c.first_fix.map(days);
             let model = c
                 .agent
                 .as_ref()
@@ -2288,6 +2372,7 @@ fn render_html(repo_name: &str, commits: &[Commit]) -> Result<String, String> {
         "repo": repo_name,
         "rows": rows,
         "files": [median_files(true), median_files(false)],
+        "window": fix_window,
     });
     // Trailers are free text: `<` must not be able to close the script tag.
     let data = serde_json::to_string(&data)
@@ -2307,17 +2392,21 @@ fn cmd_report(
     range: Option<&str>,
     json: bool,
     html: Option<&str>,
+    fix_window: u32,
 ) -> Result<(), String> {
-    let commits = load_commits(repo, range)?;
+    if html.is_some() && fix_window == 0 {
+        return Err("--html needs a --fix-window of at least 1 day".to_string());
+    }
+    let commits = load_commits(repo, range, fix_window)?;
     if let (Some(path), false) = (html, commits.is_empty()) {
         let root = repo_root(repo)?;
         let name = root.file_name().unwrap_or_default().to_string_lossy();
-        std::fs::write(path, render_html(&name, &commits)?)
+        std::fs::write(path, render_html(&name, &commits, fix_window)?)
             .map_err(|e| format!("cannot write {path}: {e}"))?;
         eprintln!("wrote report for {} commits to {path}", commits.len());
         return Ok(());
     }
-    let (report, per_agent, per_model, per_reviewer) = build_report(&commits);
+    let (report, per_agent, per_model, per_reviewer) = build_report(&commits, fix_window);
     if json {
         println!(
             "{}",
@@ -2365,12 +2454,24 @@ struct ExportRow<'a> {
     survived: bool,
     reverted_by: Option<&'a str>,
     is_revert: bool,
+    /// Fix commits within the fix window.
     fixup_commits: &'a [String],
+    /// Days to the first later fix, even past the window. Lets you relabel
+    /// with another window without a new export.
+    days_to_first_fix: Option<f64>,
+    /// False while the outcome can still change. Filter on true before
+    /// training on `positive` rows.
+    settled: bool,
     label: &'a str,
 }
 
-fn cmd_export(repo: &str, range: Option<&str>, output: Option<&str>) -> Result<(), String> {
-    let commits = load_commits(repo, range)?;
+fn cmd_export(
+    repo: &str,
+    range: Option<&str>,
+    output: Option<&str>,
+    fix_window: u32,
+) -> Result<(), String> {
+    let commits = load_commits(repo, range, fix_window)?;
     let sessions = load_sessions(repo);
     let mut buf = String::new();
     for c in &commits {
@@ -2397,6 +2498,8 @@ fn cmd_export(repo: &str, range: Option<&str>, output: Option<&str>) -> Result<(
             reverted_by: c.reverted_by.as_deref(),
             is_revert: c.is_revert,
             fixup_commits: &c.fixup_commits,
+            days_to_first_fix: c.first_fix.map(days),
+            settled: c.settled,
             label: &c.label,
         };
         buf.push_str(&serde_json::to_string(&row).map_err(|e| e.to_string())?);
@@ -2576,8 +2679,8 @@ fn mcp_call_tool(
         }
         "report" => {
             let range = arg_string(args, "range");
-            let commits = load_commits(repo, range.as_deref())?;
-            let (report, per_agent, per_model, per_reviewer) = build_report(&commits);
+            let commits = load_commits(repo, range.as_deref(), DEFAULT_FIX_WINDOW)?;
+            let (report, per_agent, per_model, per_reviewer) = build_report(&commits, DEFAULT_FIX_WINDOW);
             let text = if commits.is_empty() {
                 "No commits yet — nothing to attribute.".to_string()
             } else {
@@ -2591,8 +2694,8 @@ fn mcp_call_tool(
         "who_am_i" => {
             let root = repo_root(repo)?;
             let detected = detect_agents(home_dir().as_deref(), &root);
-            let commits = load_commits(repo, None)?;
-            let (report, ..) = build_report(&commits);
+            let commits = load_commits(repo, None, DEFAULT_FIX_WINDOW)?;
+            let (report, ..) = build_report(&commits, DEFAULT_FIX_WINDOW);
             let mut lines = vec!["Agents detected on this machine:".to_string()];
             if detected.is_empty() {
                 lines.push("  (none — stamp_commit still works, you introduce yourself)".to_string());
@@ -2741,12 +2844,14 @@ fn run() -> Result<(), String> {
             range,
             json,
             html,
-        } => cmd_report(&repo, range.as_deref(), json, html.as_deref()),
+            fix_window,
+        } => cmd_report(&repo, range.as_deref(), json, html.as_deref(), fix_window),
         Cmd::Export {
             repo,
             range,
             output,
-        } => cmd_export(&repo, range.as_deref(), output.as_deref()),
+            fix_window,
+        } => cmd_export(&repo, range.as_deref(), output.as_deref(), fix_window),
         Cmd::StampHook { msg_file } => cmd_stamp_hook(&msg_file),
     }
 }

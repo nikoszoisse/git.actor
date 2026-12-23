@@ -197,6 +197,7 @@ What happened to agent commits (the retraining signal):
   survived clean (positive):  1
   needed a fix (needs_fix):   1
   reverted (negative):        1
+  A fix counts for 14 days. 1 positive may still change.
 
 Run `git-actor export` for the labelled JSONL dataset.
 ```
@@ -205,9 +206,7 @@ Run `git-actor export` for the labelled JSONL dataset.
 
 `git-actor report --html report.html` writes the same story as one
 self-contained page: commits per month, a breakdown by agent and model, and
-agent and human fix rates side by side. It counts fixes within 7, 14 or 30
-days, so old commits don't collect every later fix. It works offline and leaves
-out names, emails, commit subjects and file paths.
+agent and human fix rates side by side. It works offline and leaves out names, emails, commit subjects and file paths.
 
 There's also a GitHub Action template in
 [`.github/workflows/git-actor.yml`](.github/workflows/git-actor.yml) that
@@ -229,11 +228,15 @@ One JSON row per commit:
  "session_files_touched": ["parser.rs"], "reviewer": "nikos",
  "is_agent_commit": true, "inferred": false, "files_changed": ["parser.rs"],
  "insertions": 1, "deletions": 0, "survived": true, "reverted_by": null,
- "is_revert": false, "fixup_commits": [], "label": "positive"}
+ "is_revert": false, "fixup_commits": [], "days_to_first_fix": null,
+ "settled": true, "label": "positive"}
 ```
 
-Labels: `positive` (survived clean), `needs_fix` (a later `fix:` commit
-touched the same files), `negative` (reverted), `human` (unstamped).
+Labels: `positive` (survived clean), `needs_fix` (a `fix:` commit touched
+the same files within 14 days), `negative` (reverted), `human` (unstamped).
+Change the limit with `--fix-window DAYS`; `0` removes it, which marks nearly
+every old commit on a busy file. `settled` is false while a commit is newer
+than the window, so filter on `settled` before you train on `positive` rows.
 `inferred: true` marks rows backfilled from `Co-Authored-By:` trailers.
 When an agent recorded its session via MCP `record_session`,
 `prompt_summary` and `session_files_touched` are joined in by session id —
@@ -332,7 +335,7 @@ including backfilled history.
 in *this* codebase?
 
 ```sh
-jq -s 'group_by(.model) | map({model: .[0].model, commits: length,
+jq -s 'map(select(.is_agent_commit and .settled)) | group_by(.model) | map({model: .[0].model, commits: length,
   positive_rate: ((map(select(.label=="positive"))|length)/length)})' dataset.jsonl
 ```
 
@@ -392,8 +395,9 @@ Known limits, stated plainly:
   verifies it (hence `Model-Source: mcp`). A pending stamp is consumed
   by the next commit — if that commit is aborted after the hook runs,
   the agent should stamp again.
-- **`needs_fix` is a heuristic**: a later `fix:`/`hotfix:` commit touching a
-  shared file. It can over-attribute fixes to older commits on hot files.
+- **`needs_fix` is a heuristic**: a `fix:`/`hotfix:` commit touching a shared
+  file within the fix window. The fix may be unrelated, and commits that touch
+  more files match more often, so compare similar work.
 - Merge commits are skipped in report/export.
 - The installed hook points at the `git-actor` binary by absolute path;
   re-run `init` if you move it (`doctor` will tell you).

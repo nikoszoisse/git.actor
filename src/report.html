@@ -61,5 +61,6 @@ function chart(M){
   const show=()=>{const q=t.getBoundingClientRect(),z=$('tip');z.textContent=`${k}\n${n(a)} agent\n${n(h)} human\n${pct(a,a+h)} agent-written`;z.style.display='block';z.style.left=Math.min(q.right+4,innerWidth-z.offsetWidth-8)+'px';z.style.top=q.top+20+'px'};
   t.onpointerenter=t.onfocus=show;t.onpointerleave=t.onblur=()=>$('tip').style.display='none'});
  $('chart').replaceChildren(s)}
+if(![7,14,30].includes(D.window)){const o=el('option',D.window+' days');o.value=D.window;$('win').append(o)}$('win').value=D.window;
 $('period').onchange=$('win').onchange=draw;addEventListener('resize',draw);draw();
 </script></body></html>
