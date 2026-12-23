@@ -235,7 +235,9 @@ In GitHub Actions, after installing git-actor:
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0 # the check fails if it cannot see the base branch
-- run: git-actor check --range "origin/${{ github.base_ref }}..HEAD" --require model,session
+- run: git-actor check --range "origin/$BASE_REF..HEAD" --require model,session
+  env:
+    BASE_REF: ${{ github.base_ref }}
 ```
 
 It can only check commits that say an agent wrote them. An agent commit with
