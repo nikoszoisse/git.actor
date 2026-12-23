@@ -51,6 +51,8 @@ fn actor(args: &[&str]) -> Output {
         .env_remove("GIT_ACTOR_MODEL")
         .env_remove("GIT_ACTOR_SESSION")
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("COPILOT_AGENT_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID")
         .env_remove("GIT_ACTOR_HUMAN")
         .env_remove("ANTHROPIC_MODEL")
         .env_remove("AIDER_MODEL")
@@ -67,6 +69,8 @@ fn actor_home(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env_remove("GIT_ACTOR_MODEL")
         .env_remove("GIT_ACTOR_SESSION")
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("COPILOT_AGENT_SESSION_ID")
+        .env_remove("CODEX_THREAD_ID")
         .env_remove("GIT_ACTOR_HUMAN")
         .env_remove("ANTHROPIC_MODEL")
         .env_remove("AIDER_MODEL");
@@ -1140,4 +1144,24 @@ fn hook_does_not_claim_replayed_commits() {
     git_as_claude(&repo, "sess-b", &["reset", "-q", "--hard", "HEAD~1"], &[]);
     git_as_claude(&repo, "sess-b", &["commit", "-q", "--amend", "--no-edit"], &[]);
     assert!(message(&repo, "HEAD").contains("Session: sess-a"));
+}
+
+#[test]
+fn hook_reads_the_committing_agents_own_session() {
+    let repo = hooked_repo("session-agents");
+    // Codex or Copilot launched from Claude Code: every variable is set.
+    let envs = [
+        ("CODEX_THREAD_ID", "codex-1"),
+        ("COPILOT_AGENT_SESSION_ID", "copilot-1"),
+    ];
+    for (file, coauthor, session) in [
+        ("a.txt", "Codex <noreply@openai.com>", "codex-1"),
+        ("b.txt", "Copilot <copilot@github.com>", "copilot-1"),
+        ("c.txt", "Claude <noreply@anthropic.com>", "claude-1"),
+    ] {
+        let msg = format!("Agent work\n\nCo-Authored-By: {coauthor}");
+        claude_commit(&repo, "claude-1", file, &msg, &envs);
+        let text = message(&repo, "HEAD");
+        assert!(text.contains(&format!("Session: {session}")), "{text}");
+    }
 }

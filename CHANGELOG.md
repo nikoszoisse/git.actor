@@ -11,10 +11,10 @@ All notable changes to git-actor. Format follows
   human fix rates side by side within a 7, 14 or 30 day window. No names,
   emails, commit subjects or file paths are included. The `needs_fix` label
   in `report` and `export` is unchanged.
-- The hook fills in the `Session:` trailer for Claude Code commits from
-  `CLAUDE_CODE_SESSION_ID` when no session was given. Rebased, cherry-picked
-  and already stamped commits keep what they had. `GIT_ACTOR_NO_SESSION=1`
-  turns it off.
+- The hook fills in the `Session:` trailer for Claude Code, Copilot CLI and
+  Codex from the id each one exports, when no session was given. Rebased,
+  cherry-picked and already stamped commits keep what they had.
+  `GIT_ACTOR_NO_SESSION=1` turns it off.
 
 ## [0.3.0] — agents introduce themselves (MCP)
 
